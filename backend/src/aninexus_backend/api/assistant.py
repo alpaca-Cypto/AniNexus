@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from aninexus_backend.api.dependencies import current_user_id, owner_user_id
+from aninexus_backend.api.dependencies import current_user_id
 from aninexus_backend.assistant import TOOL_DEFINITIONS, execute_tool
 from aninexus_backend.assistant.llm import (
     ModelRequestError,
@@ -25,7 +25,7 @@ from aninexus_backend.assistant.llm import (
 from aninexus_backend.db import get_session
 from aninexus_backend.models import ChatMessage
 
-router = APIRouter(tags=["assistant"], dependencies=[Depends(owner_user_id)])
+router = APIRouter(tags=["assistant"], dependencies=[Depends(current_user_id)])
 
 SYSTEM_PROMPT = """你是 AniNexus 的动漫收藏助手。
 你可以调用只读工具查询当前用户的本地收藏和公共作品库。
@@ -111,6 +111,7 @@ def _is_in_scope(
     url: str,
     api_key: str,
     model: str,
+    provider: str = "openai",
     messages: list[dict[str, Any]],
 ) -> bool:
     recent_context = [
@@ -132,6 +133,7 @@ def _is_in_scope(
         tools=[],
         temperature=0,
         max_tokens=8,
+        thinking=False if provider == "deepseek" else None,
     )
     choices = completion.get("choices")
     if not isinstance(choices, list) or not choices:
@@ -140,6 +142,8 @@ def _is_in_scope(
     if not isinstance(message, dict):
         raise ModelRequestError("模型返回的问题分类格式无效")
     verdict = str(message.get("content") or "").strip().upper()
+    if verdict not in {"IN_SCOPE", "OUT_OF_SCOPE"}:
+        raise ModelRequestError("模型没有返回有效的问题分类结果")
     return verdict == "IN_SCOPE"
 
 
@@ -261,6 +265,7 @@ def chat(
             url=chat_url,
             api_key=api_key,
             model=payload.model,
+            provider=payload.provider,
             messages=incoming,
         )
     except ModelRequestError as exc:
@@ -307,6 +312,7 @@ def chat(
                     tools=TOOL_DEFINITIONS,
                     temperature=payload.temperature,
                     max_tokens=1200,
+                    thinking=False if payload.provider == "deepseek" else None,
                 )
                 round_content = ""
                 pending_calls: dict[int, dict[str, Any]] = {}

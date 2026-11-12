@@ -21,9 +21,6 @@ export const RoleSelector = ({ value, onChange }: RoleSelectorProps) => {
       <div className="flex items-center gap-2 min-w-0">
         <Avatar avatar={role.avatar} size={16} shape="square" />
         <span className="flex-1 min-w-0 truncate">{role.name}</span>
-        {role.isPreset && (
-          <span className="text-xs text-gray-400 ml-2 whitespace-nowrap">预设</span>
-        )}
       </div>
     ),
     value: role.id,

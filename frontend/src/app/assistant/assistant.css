@@ -10,3 +10,12 @@
 @media(max-width:900px){.assistant-layout{grid-template-columns:1fr;grid-template-rows:auto minmax(0,1fr)}.assistant-sidebar{height:104px;padding:10px 12px;gap:8px;border-right:0;border-bottom:1px solid var(--nexus-line)}.assistant-sidebar__heading{padding:0}.assistant-sidebar__heading>div{flex-direction:row;align-items:baseline;gap:6px}.assistant-sidebar__heading>button{width:30px;height:30px}.assistant-sidebar__list{flex-direction:row;overflow-x:auto;overflow-y:hidden}.assistant-session{width:174px;min-width:174px;min-height:48px;padding:7px 9px}.assistant-sidebar__empty{min-width:220px;min-height:48px;padding:8px;flex-direction:row}.assistant-message-list{padding-top:20px}.assistant-composer{padding-bottom:max(12px,env(safe-area-inset-bottom))}}
 @media(max-width:620px){.assistant-empty{padding:28px 6px}.assistant-empty h2{font-size:19px}.assistant-empty__prompts{align-items:stretch;flex-direction:column;width:100%}.assistant-empty__prompts button{width:100%;border-radius:11px;text-align:left}.assistant-message-list{padding-inline:12px}.assistant-model-select{width:152px}.assistant-role-select{width:138px}.assistant-composer__tools{margin-left:4px}.assistant-composer{padding-inline:8px}.assistant-reference{max-width:180px}}
 @media(prefers-reduced-motion:reduce){.assistant-sidebar *, .assistant-conversation *{animation-duration:.01ms!important;transition-duration:.01ms!important;scroll-behavior:auto!important}}
+
+/* Keep the assistant controls aligned with the site's shared pink theme. */
+.assistant-header__icon,.assistant-header__title{color:var(--nexus-primary-dark)}
+.assistant-model-select{width:220px;flex:none}
+.assistant-role-select{width:210px;flex:none}
+.assistant-composer__box textarea.ant-input:focus,.assistant-composer__box textarea.ant-input:focus-visible{border-color:transparent!important;outline:none!important;box-shadow:none!important}
+.assistant-composer__box .ant-btn-primary{color:#fff!important;border-color:var(--nexus-primary)!important;background:var(--nexus-primary)!important}
+.assistant-composer__box .ant-btn-primary:hover:not(:disabled){border-color:var(--nexus-primary-dark)!important;background:var(--nexus-primary-dark)!important}
+@media(max-width:620px){.assistant-model-select{width:200px}.assistant-role-select{width:190px}}

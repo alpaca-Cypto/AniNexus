@@ -38,7 +38,7 @@ docker compose --env-file .env.production.local --profile public -f compose.prod
 
 Caddy 的证书和配置保存在 `caddy_data`、`caddy_config` 卷中；不要在常规升级时删除这些卷。未指定 `--profile public` 时 Caddy 不会启动，因此 Windows 本机 HTTP 预览仍使用 `SESSION_COOKIE_SECURE=false` 和 `127.0.0.1:3000`。公网 HTTPS 验收时检查证书、登录、刷新、退出及会话 Cookie 的 `Secure`、`HttpOnly`、`SameSite=Lax` 属性。
 
-Windows 本机预览使用 `start.cmd`。Docker Desktop 在受限目录 ACL 下可能把密码文件路径挂成目录；启动脚本会从宿主文件复制密码到两个 Docker 私有卷，再叠加 `compose.production.local-secrets.yaml`。MySQL 卷包含应用密码和 root 密码，后端及迁移卷仅包含应用密码；运行容器只读挂载这些卷。原始文件和数据库卷不会改动，密码卷在停止容器后仍保留。手动运行本机 Compose 命令时，也要同时指定 `-f compose.production.local-secrets.yaml`；Linux 服务器继续只使用基础生产 Compose 文件。
+Windows 本机预览使用 `start.cmd`。Docker Desktop 在受限目录 ACL 下可能把密码文件路径挂成目录；启动脚本会从宿主文件复制密码到两个 Docker 私有卷，再叠加 `compose.production.local-secrets.yaml`。MySQL 卷包含应用密码和 root 密码；后端及迁移卷包含应用密码。启动脚本不会自动读取仓库里的 `apikey/ai_assistant.txt`。部署者如需提供服务器共用的模型密钥，须显式设置 `AI_ASSISTANT_API_KEY_FILE` 指向已有文件；未设置时，用户在网站的“API 管理”中自行配置。运行容器只读挂载这些卷。原始文件和数据库卷不会改动，密码卷在停止容器后仍保留。手动运行本机 Compose 命令时，也要同时指定 `-f compose.production.local-secrets.yaml`；Linux 服务器继续只使用基础生产 Compose 文件。
 
 ## 首次创建数据库与启动
 
@@ -47,7 +47,7 @@ Windows 本机预览使用 `start.cmd`。Docker Desktop 在受限目录 ACL 下�
 在仓库根目录执行。Windows 本机双击 `start.cmd`；以下命令用于其他部署环境：
 
 ```sh
-docker compose -f compose.production.yaml up -d --build mysql backend frontend bangumi-refresh
+docker compose -f compose.production.yaml up -d --build mysql backend frontend bangumi-refresh bangumi-archive-sync
 docker compose -f compose.production.yaml ps
 ```
 
@@ -80,6 +80,12 @@ docker compose --env-file .env.production.local -f compose.production.yaml -f co
 
 `bangumi-refresh` 在启动时执行一次、之后每 24 小时刷新一次 Bangumi 条目。候选来自公开日历、已关联 Bangumi ID 的“想看/在看”收藏和近期已有 Bangumi 动画；每轮最多 200 条，API 请求间隔 0.5 秒。只更新 Bangumi 来源的目录字段，MAL 旧库条目只有唯一匹配时建立 Bangumi ID 关联，不覆盖其内容；歧义匹配和 NSFW 条目会跳过。日志包含 `created`、`updated`、`linked`、`review`、`skipped`、`failed` 计数。该任务不会更新个人收藏状态，也不代替 Bangumi Archive 的全量导入。
 
+`bangumi-archive-sync` 启动时及之后每 24 小时读取 Bangumi Archive 的 `aux/latest.json`。发现新摘要时下载 ZIP、校验 SHA-256，再导入书籍、动画、音乐、游戏及三次元五类作品；NSFW 条目跳过。已映射到 MAL 的条目只补空缺的中文名和简介，未映射条目按类型、日期、标题精确匹配；歧义跳过，新条目写入 Bangumi 来源。成功后将摘要存入 `archive_sync_state` 卷，重启不会重复下载相同版本。失败后每小时重试。首次同步需要下载约数百 MB，并为解压数据预留额外磁盘空间；先备份数据库，再通过 `docker compose -f compose.production.yaml logs -f bangumi-archive-sync` 查看进度。Archive 不含封面字段；页面遇到没有封面的 Bangumi 来源条目时，会通过公开作品图片接口按需获取，并使用现有封面代理缓存，无需用户或站长的 Access Token。已存在且非空的 MAL 简介不会被自动翻译。此任务不会更新个人收藏。
+
+2026-11-13 本地更新：上段的 MAL 关联说明是历史行为；本机已将 112,565 条 MAL 来源作品移除，并在删除前把相关收藏、提醒迁至 Bangumi 作品。删除前备份为 Git 忽略的 `backend/data/aninexus-before-mal-removal-20261113.sql.gz`。现有 Bangumi 目录为 652,103 条。同步发现新 Release 时仍需下载和读取完整 Archive，但以排除本地解压时间的逐作品内容指纹判断是否写库：未变化条目不再 upsert，指纹索引保存在 `archive_sync_state/subject-hashes.sqlite3`。首次升级时已为当前快照建立基线，未重写作品；待复核条目不缓存为已完成。Archive 空作品名会跳过并记录警告。新 Release 的实际写入量需在下一次发布时核对日志。
+
+同日为本地作品列表增加迁移 `d49a8c71e2f0`：虚拟 `is_nsfw` 列及 mixed/Bangumi 来源、书籍平台、日期排序复合索引，并用 ngram 标题索引缩小常见关键词搜索候选集。诊断前动画列表接口约 6.5 秒；更新后本机动画、书籍列表和日期排序约 0.23–0.25 秒，常见关键词约 0.4–0.5 秒。封面首次加载仍取决于 Bangumi 图片服务，不计入上述作品接口耗时。
+
 从 2026-09-28 的刷新历史迁移起，每轮结果和条目变化保存在 `catalog_refresh_runs` 与 `catalog_refresh_items`，可在 `/updates` 查看最近 12 轮，默认只显示有变化的条目。此前仅存在于容器日志的运行不会自动补成历史记录；页面不展示用户 Token。Bangumi 日历请求会重试，整轮网络失败后 15 分钟再试。本机预览在此次迁移前的逻辑备份位于 Git 忽略的 `backend/data/aninexus-pre-refresh-history-20260928.sql.gz`，SHA-256 为 `e80ed03ca817b5df40075ca92d44ae6c116ddf05b1f6714092ef9d59922a5b3d`，已校验 gzip 和 SQL 完整结束标记。
 
 当前 loopback HTTP 预览使用 `SESSION_COOKIE_SECURE=false`。正式接入 HTTPS 时必须将其设置为 `true`，并核对经过反向代理后的登录、刷新页面及退出行为。公开服务还需要域名、证书和反向代理配置。
@@ -92,7 +98,7 @@ docker compose --env-file .env.production.local -f compose.production.yaml -f co
 - MySQL 和 FastAPI 只在 Compose 内部网络通信，宿主机只监听 loopback 前端端口。
 - 数据库凭据在服务器上通过 Compose secrets 以文件挂载；Windows 本机预览改用上述 Docker 私有卷。`DATABASE_URL` 也可由环境变量提供给其他运行方式；生产 Compose 使用密码文件生成连接 URL。
 - `CATALOG_SOURCE_MODE` 默认保持 `mixed`，直到 Bangumi 动画目录的匹配、去重和收藏关联通过验收。
-- 个人页、收藏库和追番计划供所有已登录用户使用；AI 助手、AI 角色设置及模型 API 管理仅对 `OWNER_USER_ID` 对应账号开放。没有设置模型密钥时不会执行模型调用。共用 Bangumi 凭据的收藏同步与公开日历已关闭；更新提醒由后端按用户保存，旧版浏览器本地提醒不会自动迁移；追番计划仍可使用个人收藏与按账号隔离的浏览器本地草稿（不会跨设备同步），Bangumi 连接状态仅所有者可读取。
+- 个人页、收藏库和追番计划供所有已登录用户使用；AI 助手、AI 角色设置及模型 API 管理也供所有已登录用户使用，聊天记录按账号隔离。服务器配置的模型密钥可供已登录用户使用；没有设置模型密钥时不会执行模型调用。共用 Bangumi 凭据的收藏同步与公开日历已关闭；更新提醒由后端按用户保存，旧版浏览器本地提醒不会自动迁移；追番计划仍可使用个人收藏与按账号隔离的浏览器本地草稿（不会跨设备同步），Bangumi 连接状态仅所有者可读取。
 
 ## 异地备份与恢复演练
 

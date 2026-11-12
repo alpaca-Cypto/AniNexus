@@ -14,7 +14,10 @@ from aninexus_backend.importers.public_catalog import write_public_bundle
 
 LOGGER = logging.getLogger("aninexus.import.bangumi_archive")
 SUBJECT_FILE = "subject.jsonlines"
-SUBJECT_TYPES = {"anime": {2}, "books": {1}, "all": {1, 2}}
+SUBJECT_TYPES = {
+    "anime": {2}, "books": {1}, "music": {3}, "games": {4},
+    "live_action": {6}, "all": {1, 2, 3, 4, 6},
+}
 
 
 @dataclass(slots=True)
@@ -23,6 +26,7 @@ class ArchiveReport:
     accepted: int = 0
     skipped_type: int = 0
     skipped_nsfw: int = 0
+    skipped_missing_name: int = 0
     checksum: str | None = None
 
 
@@ -152,6 +156,10 @@ def iter_archive_batches(
             if raw.get("nsfw") is True and not include_nsfw:
                 report.skipped_nsfw += 1
                 continue
+            if not isinstance(raw.get("name"), str) or not raw["name"].strip():
+                report.skipped_missing_name += 1
+                LOGGER.warning("Skipping Bangumi archive line %s with an empty name", line_number)
+                continue
             batch.append(transform_archive_subject(raw, line_number, source_updated_at))
             report.accepted += 1
             if len(batch) >= batch_size:
@@ -216,11 +224,12 @@ def main() -> None:
     )
     LOGGER.info(
         "Bangumi Archive complete: scanned=%s accepted=%s skipped_type=%s "
-        "skipped_nsfw=%s output=%s sha256=%s",
+        "skipped_nsfw=%s skipped_missing_name=%s output=%s sha256=%s",
         report.scanned,
         report.accepted,
         report.skipped_type,
         report.skipped_nsfw,
+        report.skipped_missing_name,
         args.output or "dry-run",
         report.checksum or "n/a",
     )

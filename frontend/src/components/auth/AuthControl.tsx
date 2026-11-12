@@ -16,6 +16,7 @@ import {
 import { USER_AVATAR_UPDATED_EVENT } from '@/services/profile';
 import { UserAvatarUpload } from '@/components/profile/UserAvatarUpload';
 import ApiKeyModal from '@/components/Modal/ApiKeyModal';
+import { useApiStore } from '@/store/useApiStore';
 
 type AuthMode = 'login' | 'register';
 
@@ -52,6 +53,7 @@ export function AuthControl() {
       })
       .catch(() => {
         localStorage.removeItem('token');
+        useApiStore.getState().clearAllKeys();
         if (active) setUser(null);
       })
       .finally(() => {
@@ -122,6 +124,7 @@ export function AuthControl() {
         ? await accountService.login(credentials)
         : await accountService.register({ ...credentials, invite_code: inviteCode.trim() });
       localStorage.removeItem('token');
+      useApiStore.getState().clearAllKeys();
       setUser(result.user);
       setOpen(false);
       resetForm();
@@ -145,6 +148,7 @@ export function AuthControl() {
       // The local token must still be cleared if the session already expired.
     }
     localStorage.removeItem('token');
+    useApiStore.getState().clearAllKeys();
     setUser(null);
     window.dispatchEvent(new CustomEvent(AUTH_CHANGED_EVENT, { detail: null }));
     window.dispatchEvent(new CustomEvent(USER_AVATAR_UPDATED_EVENT, { detail: null }));
@@ -172,6 +176,7 @@ export function AuthControl() {
       setDeleteSubmitting(true);
       await accountService.deleteAccount(deletePassword);
       localStorage.removeItem('token');
+      useApiStore.getState().clearAllKeys();
       setUser(null);
       setDeleteOpen(false);
       setDeletePassword('');
@@ -195,7 +200,8 @@ export function AuthControl() {
       key: 'invites',
       icon: <KeyRound size={15} />,
       label: <Link href="/personal#invite-codes">生成邀请码</Link>,
-    }, {
+    }] : []),
+    {
       key: 'ai-settings',
       icon: <UserRound size={15} />,
       label: <Link href="/personal/ai">AI 角色设置</Link>,
@@ -207,7 +213,7 @@ export function AuthControl() {
       key: 'api',
       icon: <KeyRound size={15} />,
       label: 'API 管理',
-    }, { type: 'divider' as const }] : []),
+    }, { type: 'divider' as const },
     {
       key: 'export',
       icon: <Download size={15} />,

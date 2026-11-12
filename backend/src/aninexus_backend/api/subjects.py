@@ -4,7 +4,7 @@ from datetime import date
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from sqlalchemy import String, case, cast, func, literal, or_, select
+from sqlalchemy import String, case, cast, false, func, literal, or_, select, text
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.elements import ColumnElement
 
@@ -13,6 +13,9 @@ from aninexus_backend.db import get_session
 from aninexus_backend.models import Subject
 
 router = APIRouter(prefix="/subjects", tags=["subjects"])
+CatalogCategory = Literal[
+    "anime", "manga", "novel", "book", "music", "game", "real"
+]
 
 _SYNOPSIS_STOP_WORDS = {
     "about", "after", "again", "also", "and", "are", "back", "been", "before",
@@ -177,6 +180,7 @@ def list_subjects(
     session: Annotated[Session, Depends(get_session)],
     q: Annotated[str | None, Query(max_length=200)] = None,
     type: Annotated[int | None, Query(ge=1)] = None,
+    category: CatalogCategory | None = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
     offset: Annotated[int, Query(ge=0)] = 0,
     year_from: Annotated[int | None, Query(ge=1900, le=2200)] = None,
@@ -188,18 +192,35 @@ def list_subjects(
     if request.app.state.catalog_source_mode == "bangumi":
         filters.append(Subject.source == "bangumi")
     if not include_nsfw:
-        nsfw_value = Subject.metadata_json["nsfw"].as_boolean()
-        filters.append(
-            or_(
-                Subject.metadata_json.is_(None),
-                nsfw_value.is_(None),
-                nsfw_value.is_(False),
-            )
-        )
+        filters.append(Subject.is_nsfw == false())
     if type is not None:
         filters.append(Subject.subject_type == type)
+    if category is not None:
+        category_type = {
+            "anime": 2, "manga": 1, "novel": 1, "book": 1,
+            "music": 3, "game": 4, "real": 6,
+        }
+        filters.append(Subject.subject_type == category_type[category])
+        if category == "manga":
+            filters.append(or_(Subject.source != "bangumi", Subject.platform == "1001"))
+        elif category == "novel":
+            filters.append(Subject.source == "bangumi")
+            filters.append(Subject.platform == "1002")
+        elif category == "book":
+            filters.append(Subject.source == "bangumi")
+            filters.append(or_(
+                Subject.platform.is_(None), Subject.platform.not_in(("1001", "1002"))
+            ))
     if q and q.strip():
-        pattern = f"%{_escape_like(q.strip())}%"
+        keyword = q.strip()
+        pattern = f"%{_escape_like(keyword)}%"
+        if session.get_bind().dialect.name == "mysql" and len(keyword) >= 3 and keyword.isalnum():
+            filters.append(
+                text(
+                    "MATCH(name, name_cn, title_english, title_japanese) "
+                    "AGAINST (:ngram_keyword IN BOOLEAN MODE)"
+                ).bindparams(ngram_keyword=keyword)
+            )
         filters.append(
             or_(
                 Subject.name.like(pattern, escape="\\"),

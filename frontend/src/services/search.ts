@@ -68,6 +68,7 @@ interface SimilarResponse {
 interface SearchParams {
   keyword: string;
   type?: number;
+  category?: 'anime' | 'manga' | 'novel' | 'book' | 'music' | 'game' | 'real';
   offset?: number;
   limit?: number;
   yearFrom?: number;
@@ -89,6 +90,7 @@ class SearchService {
     const {
       keyword,
       type,
+      category,
       offset = 0,
       limit = 10,
       yearFrom,
@@ -104,6 +106,7 @@ class SearchService {
         sort,
       });
       if (type) query.set('type', String(type));
+      if (category) query.set('category', category);
       if (yearFrom) query.set('year_from', String(yearFrom));
       if (scoreFrom !== undefined) query.set('score_from', String(scoreFrom));
       const response = await fetch(

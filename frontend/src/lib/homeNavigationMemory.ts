@@ -1,6 +1,6 @@
 import type { SearchResult } from "@/services/search";
 
-export type HomeMediaTab = "anime" | "manga";
+export type HomeMediaTab = "anime" | "manga" | "novel" | "book" | "music" | "game" | "real";
 export type HomeSortKey = "score" | "date" | "title";
 
 export interface HomeNavigationState {
@@ -39,7 +39,8 @@ function isStoredState(value: unknown): value is StoredHomeNavigationState {
   const state = value as Partial<StoredHomeNavigationState>;
   return state.version === 3
     && typeof state.savedAt === "number"
-    && (state.tab === "anime" || state.tab === "manga")
+    && typeof state.tab === "string"
+    && ["anime", "manga", "novel", "book", "music", "game", "real"].includes(state.tab)
     && typeof state.query === "string"
     && typeof state.showFilters === "boolean"
     && typeof state.yearFrom === "string"

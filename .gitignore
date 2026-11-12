@@ -52,6 +52,7 @@ coverage.xml
 .hypothesis/
 .pytest_cache/
 cover/
+!frontend/src/app/api/cover/
 
 # Translations
 *.mo

@@ -32,6 +32,10 @@ services:
       DATABASE_NAME: aninexus
       DATABASE_USER: aninexus
       DATABASE_PASSWORD_FILE: /run/secrets/mysql_password
+      AI_ASSISTANT_API_KEY_FILE: /run/secrets/ai_assistant
+      AI_ASSISTANT_PROVIDER: ${AI_ASSISTANT_PROVIDER:-deepseek}
+      AI_ASSISTANT_MODEL: ${AI_ASSISTANT_MODEL:-deepseek-v4-flash}
+      AI_ASSISTANT_ENDPOINT: ${AI_ASSISTANT_ENDPOINT:-}
       AUTO_CREATE_TABLES: "false"
       # Public API traffic reaches FastAPI directly from Caddy on the private
       # Compose network; Uvicorn uses Caddy's X-Forwarded-For for per-client limits.
@@ -135,6 +139,22 @@ services:
         condition: service_completed_successfully
     command: ["aninexus-refresh-bangumi", "--loop", "--limit", "200"]
 
+  bangumi-archive-sync:
+    build: ./backend
+    restart: unless-stopped
+    environment: *backend_environment
+    secrets:
+      - mysql_password
+    volumes:
+      - archive_sync_state:/catalog-state
+    depends_on:
+      mysql:
+        condition: service_healthy
+      db-migrate:
+        condition: service_completed_successfully
+    command: ["aninexus-sync-bangumi-archive", "--loop"]
+
+
 secrets:
   mysql_password:
     file: ${ANINEXUS_MYSQL_PASSWORD_FILE:?Set an absolute password file path outside the repository}
@@ -145,3 +165,4 @@ volumes:
   mysql_data:
   caddy_data:
   caddy_config:
+  archive_sync_state:

@@ -29,7 +29,9 @@ def test_provider_stream_yields_before_reading_the_next_event(monkeypatch):
             yield b"\n"
 
     def open_response(request, **kwargs):
-        assert json.loads(request.data)["stream"] is True
+        body = json.loads(request.data)
+        assert body["stream"] is True
+        assert body["thinking"] == {"type": "disabled"}
         assert request.get_header("Accept") == "text/event-stream"
         return Response()
 
@@ -37,6 +39,7 @@ def test_provider_stream_yields_before_reading_the_next_event(monkeypatch):
     stream = llm.stream_chat_completion(
         url="http://localhost/v1/chat/completions", api_key="", model="test",
         messages=[], tools=[], temperature=0, max_tokens=10,
+        thinking=False,
     )
     assert next(stream) == first
     assert consumed == []  # No read-ahead or whole-response buffering.

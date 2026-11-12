@@ -1,4 +1,6 @@
 export interface CoverSource {
+  source?: string | null;
+  source_id?: string | number | null;
   image?: string | null;
   images?: {
     large?: string | null;
@@ -14,7 +16,9 @@ export function getSubjectCover(subject?: CoverSource | null): string | null {
     || subject?.images?.medium
     || subject?.image
     || subject?.images?.small
-    || null;
+    || (subject?.source === 'bangumi' && /^\d+$/.test(String(subject.source_id ?? ''))
+      ? `https://api.bgm.tv/v0/subjects/${subject.source_id}/image?type=common`
+      : null);
 }
 
 export function getCoverImageUrl(source: string, retryAttempt = 0): string {

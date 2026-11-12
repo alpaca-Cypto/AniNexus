@@ -1,5 +1,5 @@
-import { OwnerOnly } from "@/components/auth/OwnerOnly";
+import { SignedInOnly } from "@/components/auth/SignedInOnly";
 
 export default function PersonalAiLayout({ children }: { children: React.ReactNode }) {
-  return <OwnerOnly>{children}</OwnerOnly>;
+  return <SignedInOnly>{children}</SignedInOnly>;
 }

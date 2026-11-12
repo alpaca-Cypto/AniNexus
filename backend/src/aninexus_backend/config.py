@@ -69,17 +69,13 @@ class Settings:
         assistant_api_key = os.getenv("AI_ASSISTANT_API_KEY", "").strip() or None
         if assistant_api_key is None:
             configured_path = os.getenv("AI_ASSISTANT_API_KEY_FILE", "").strip()
-            assistant_key_path = (
-                Path(configured_path)
-                if configured_path
-                else BACKEND_ROOT.parent / "apikey" / "ai_assistant.txt"
-            )
-            try:
-                assistant_api_key = (
-                    assistant_key_path.read_text(encoding="utf-8-sig").strip() or None
-                )
-            except OSError:
-                assistant_api_key = None
+            if configured_path:
+                try:
+                    assistant_api_key = (
+                        Path(configured_path).read_text(encoding="utf-8-sig").strip() or None
+                    )
+                except OSError:
+                    assistant_api_key = None
 
         if batch_size < 1:
             raise ValueError("IMPORT_BATCH_SIZE must be greater than zero")
@@ -103,7 +99,7 @@ class Settings:
             ).strip(),
             assistant_api_key=assistant_api_key,
             assistant_provider=os.getenv("AI_ASSISTANT_PROVIDER", "deepseek").strip(),
-            assistant_model=os.getenv("AI_ASSISTANT_MODEL", "deepseek-chat").strip(),
+            assistant_model=os.getenv("AI_ASSISTANT_MODEL", "deepseek-v4-flash").strip(),
             assistant_endpoint=os.getenv("AI_ASSISTANT_ENDPOINT", "").strip() or None,
             session_cookie_secure=os.getenv("SESSION_COOKIE_SECURE", "false").lower()
             in {"1", "true", "yes", "on"},

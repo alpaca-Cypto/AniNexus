@@ -25,6 +25,12 @@ type MediaTab = HomeMediaTab;
 type SortKey = HomeSortKey;
 const HISTORY_KEY = "aninexus-search-history";
 const PAGE_SIZE = 36;
+const mediaTabs: { id: MediaTab; label: string }[] = [
+  { id: "anime", label: "动画" }, { id: "manga", label: "漫画" },
+  { id: "novel", label: "小说" }, { id: "book", label: "其他书籍" },
+  { id: "music", label: "音乐" }, { id: "game", label: "游戏" },
+  { id: "real", label: "三次元" },
+];
 
 const quickLinks = [
   { href: "/collections", icon: Library, label: "打开收藏库" },
@@ -48,7 +54,7 @@ function displaySource(source?: string | null): string {
 }
 
 export default function Home() {
-  const { user, isOwner, loading: accountLoading } = useOwnerStatus();
+  const { user, loading: accountLoading } = useOwnerStatus();
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const [navigationReady, setNavigationReady] = useState(false);
   const [tab, setTab] = useState<MediaTab>("anime");
@@ -60,6 +66,7 @@ export default function Home() {
   const [scoreFrom, setScoreFrom] = useState("");
   const [sort, setSort] = useState<SortKey>("score");
   const [results, setResults] = useState<SearchResult[] | null>(null);
+  const [missingCoverIds, setMissingCoverIds] = useState<Set<number>>(() => new Set());
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
   const [activeQuery, setActiveQuery] = useState("");
@@ -75,6 +82,9 @@ export default function Home() {
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
   const userId = user?.id ?? null;
   const resultIds = results?.map(({ subject }) => subject.id).join(",") ?? "";
+  const pageMissingCoverCount = results?.filter(({ subject }) =>
+    missingCoverIds.has(subject.id) || !getSubjectCover(subject)
+  ).length ?? 0;
   const savedIds = collectionStatus?.userId === userId && collectionStatus.resultIds === resultIds
     ? collectionStatus.savedIds
     : null;
@@ -130,7 +140,7 @@ export default function Home() {
     });
     void searchService.searchSubjectsPage({
       keyword: activeQuery,
-      type: tab === "anime" ? 2 : 1,
+      category: tab,
       limit: PAGE_SIZE,
       offset: (page - 1) * PAGE_SIZE,
       yearFrom: yearFrom ? Number(yearFrom) : undefined,
@@ -246,14 +256,13 @@ export default function Home() {
           <p className="search-portal__subtitle">发现下一部值得投入时间的作品</p>
 
           <div className="search-portal__tabs" role="tablist" aria-label="内容类型">
-            <button role="tab" aria-selected={tab === "anime"} className={tab === "anime" ? "active" : ""} onClick={() => switchTab("anime")}>动漫</button>
-            <button role="tab" aria-selected={tab === "manga"} className={tab === "manga" ? "active" : ""} onClick={() => switchTab("manga")}>漫画</button>
+            {mediaTabs.map(({ id, label }) => <button key={id} role="tab" aria-selected={tab === id} className={tab === id ? "active" : ""} onClick={() => switchTab(id)}>{label}</button>)}
           </div>
 
           <form className="search-portal__search" onSubmit={submitSearch}>
             <div className="search-portal__input-wrap">
               <Search size={21} aria-hidden="true" />
-              <input aria-label={`搜索${tab === "anime" ? "动漫" : "漫画"}`} placeholder={`搜索${tab === "anime" ? "动漫" : "漫画"}名称，例如：芙莉莲`} value={query} onChange={(event) => setQuery(event.target.value)} onFocus={() => history.length > 0 && setShowHistory(true)} />
+              <input aria-label={`搜索${mediaTabs.find((item) => item.id === tab)?.label}作品`} placeholder={`搜索${mediaTabs.find((item) => item.id === tab)?.label}作品名称`} value={query} onChange={(event) => setQuery(event.target.value)} onFocus={() => history.length > 0 && setShowHistory(true)} />
               {query && <button className="search-portal__clear" type="button" aria-label="清空搜索词" onClick={() => setQuery("")}><X size={17} /></button>}
               {showHistory && history.length > 0 && (
                 <div className="search-portal__history">
@@ -278,11 +287,12 @@ export default function Home() {
         <section className="search-portal__results" aria-live="polite" aria-busy={loading}>
           {!navigationReady || loading ? <div className="search-portal__skeletons">{Array.from({ length: PAGE_SIZE }, (_, index) => <div className="search-portal__skeleton" key={index}><i /><span /><span /></div>)}</div>
           : results && results.length > 0 ? <>
-            <div className="search-portal__result-heading"><div><h2>{tab === "anime" ? "动漫" : "漫画"}搜索结果</h2><p>第 {page} / {totalPages} 页，共 {total.toLocaleString("zh-CN")} 个条目</p></div></div>
+            <div className="search-portal__result-heading"><div><h2>{mediaTabs.find((item) => item.id === tab)?.label}搜索结果</h2><p>第 {page} / {totalPages} 页，共 {total.toLocaleString("zh-CN")} 个条目</p></div></div>
             <div className="search-portal__grid" key={`${tab}-${page}-${activeQuery}-${yearFrom}-${scoreFrom}-${sort}`}>{results.map((result, index) => {
               const { subject } = result;
               const title = subject.name_cn || subject.name;
               const cover = getSubjectCover(subject);
+              const missingCover = missingCoverIds.has(subject.id) || !cover;
               const score = Number(subject.rating?.score || subject.score || 0);
               const scoreSource = displaySource(result.score_source || result.primary_source || subject.source);
               const sourceId = subject.source_id || subject.id;
@@ -294,16 +304,16 @@ export default function Home() {
                 className="search-portal__card"
                 href={`/subjects/${subject.id}`}
                 key={`${subject.source}-${sourceId}`}
-                style={{ "--card-index": Math.min(index, 11) } as CSSProperties}
+                style={{ "--card-index": Math.min(index, 11), order: missingCover ? 2 : 0 } as CSSProperties}
                 onClick={() => rememberListPosition(subject.id)}
-                cover={<CoverImage src={cover} alt={`${title} 封面`} fill sizes="(max-width: 760px) 31vw, 180px" fallback={<div className="search-portal__cover-empty">AN</div>} />}
-                badge={subject.type === 2 ? "动画" : "漫画"}
+                cover={<CoverImage src={missingCover ? null : cover} alt={`${title} 封面`} fill sizes="(max-width: 760px) 31vw, 180px" retryCount={cover?.startsWith("https://api.bgm.tv/v0/subjects/") ? 0 : 2} onMissingCover={() => setMissingCoverIds((current) => new Set(current).add(subject.id))} fallback={<div className="search-portal__cover-empty">AN</div>} />}
+                badge={mediaTabs.find((item) => item.id === tab)?.label}
                 details={<><h3>{title}</h3>{subject.name !== title && <p>{subject.name}</p>}<div>{score > 0 ? <span title={`评分来源：${scoreSource}`}><Star size={14} fill="currentColor" /> {scoreSource} {score.toFixed(1)}</span> : <span>暂无评分</span>}<span className="search-portal__freshness">{result.is_stale && <em title={result.data_updated_at ? `数据更新时间：${result.data_updated_at}` : "数据等待后台刷新"}>待更新</em>}<time>{subject.date?.slice(0, 4) || "年份未知"}</time></span></div></>}
                 action={<button className={`search-portal__favorite${isSaved ? " is-saved" : ""}`} type="button" aria-label={collectionLabel} title={collectionLabel} disabled={collectionLoadingId === subject.id} onClick={() => void openCollection(subject.id)}>
                   {collectionLoadingId === subject.id ? <LoaderCircle className="search-portal__spinner" size={21} aria-hidden="true" /> : <Heart size={21} strokeWidth={2.5} fill={isSaved ? "currentColor" : "none"} aria-hidden="true" />}
                 </button>}
               />;
-            })}</div>
+            })}{pageMissingCoverCount > 0 && <h3 className="search-portal__no-cover-heading" style={{ order: 1, gridColumn: "1 / -1" }}>无封面作品 · 本页 {pageMissingCoverCount} 部</h3>}</div>
             {totalPages > 1 && <nav className="search-portal__pagination" aria-label="搜索结果分页">
               <button type="button" onClick={() => changePage(page - 1)} disabled={page === 1} aria-label="上一页"><ChevronLeft size={17} /><span>上一页</span></button>
               <div>{pageNumbers.map((pageNumber) => <button type="button" key={pageNumber} className={pageNumber === page ? "active" : ""} aria-current={pageNumber === page ? "page" : undefined} onClick={() => changePage(pageNumber)}>{pageNumber}</button>)}</div>
@@ -311,7 +321,7 @@ export default function Home() {
             </nav>}
           </>
           : results ? <div className="search-portal__state"><Search size={38} /><h2>{error ? "作品数据库暂不可用" : "没有找到匹配结果"}</h2><p>{error || "可以缩短关键词，或调整年份和评分条件。"}</p></div>
-          : <div className="search-portal__welcome"><p>输入关键词开始搜索，也可以先进入你的个人内容空间。</p><div>{quickLinks.filter(({ href }) => isOwner || href !== "/assistant").map(({ href, icon: Icon, label }) => <Link href={href} key={href}><Icon size={19} /><span>{label}</span></Link>)}</div></div>}
+          : <div className="search-portal__welcome"><p>输入关键词开始搜索，也可以先进入你的个人内容空间。</p><div>{quickLinks.map(({ href, icon: Icon, label }) => <Link href={href} key={href}><Icon size={19} /><span>{label}</span></Link>)}</div></div>}
         </section>
       </main>
       {selectedCollection && <SubjectModal isOpen onClose={() => setSelectedCollection(null)} initialValues={selectedCollection} />}

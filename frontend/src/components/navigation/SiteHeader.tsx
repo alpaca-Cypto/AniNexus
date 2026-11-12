@@ -6,7 +6,6 @@ import { usePathname } from "next/navigation";
 import { Bot, CalendarDays, Library, Search, Sparkles } from "lucide-react";
 import { ThemeModeSwitcher } from "@/features/Theme/ThemeModeSwitcher";
 import { AuthControl } from "@/components/auth/AuthControl";
-import { useOwnerStatus } from "@/components/auth/useOwnerStatus";
 
 const navigation = [
   { href: "/", label: "发现", icon: Search },
@@ -18,7 +17,6 @@ const navigation = [
 
 export function SiteHeader() {
   const pathname = usePathname();
-  const { isOwner } = useOwnerStatus();
 
   return (
     <header className="site-header">
@@ -33,7 +31,7 @@ export function SiteHeader() {
       </Link>
 
       <nav className="site-header__nav" aria-label="主导航">
-        {navigation.filter(({ href }) => isOwner || href !== "/assistant").map(({ href, label, icon: Icon }) => {
+        {navigation.map(({ href, label, icon: Icon }) => {
           const active = pathname === href || (href === "/" && pathname.startsWith("/subjects/"));
           return (
           <Link className={active ? "active" : ""} href={href} key={href} title={label} aria-label={label} aria-current={active ? "page" : undefined}>

@@ -110,7 +110,7 @@ function Invoke-DockerQuiet([string]$DockerPath, [string[]]$Arguments) {
     }
 }
 
-function Copy-ToSecretVolume([string]$DockerPath, [string]$VolumeName, [string]$PasswordSource, [string]$RootPasswordSource) {
+function Copy-ToSecretVolume([string]$DockerPath, [string]$VolumeName, [string]$PasswordSource, [string]$RootPasswordSource, [string]$AssistantKeySource = "") {
     if (-not (Invoke-DockerQuiet -DockerPath $DockerPath -Arguments @("volume", "create", $VolumeName))) {
         throw "Could not create the Docker secret volume."
     }
@@ -134,6 +134,15 @@ function Copy-ToSecretVolume([string]$DockerPath, [string]$VolumeName, [string]$
         else {
             $finalize = 'set -e; test -s /run/secrets/mysql_password.pending; chmod 0400 /run/secrets/mysql_password.pending; mv -f /run/secrets/mysql_password.pending /run/secrets/mysql_password'
         }
+        if ($AssistantKeySource) {
+            if (-not (Invoke-DockerQuiet -DockerPath $DockerPath -Arguments @(
+                "cp", $AssistantKeySource, "${stageContainer}:/run/secrets/ai_assistant.pending"
+            ))) { throw "Could not copy the AI assistant API key." }
+            $finalize += '; test -s /run/secrets/ai_assistant.pending; chmod 0400 /run/secrets/ai_assistant.pending; mv -f /run/secrets/ai_assistant.pending /run/secrets/ai_assistant'
+        }
+        elseif (-not $RootPasswordSource) {
+            $finalize += '; rm -f /run/secrets/ai_assistant'
+        }
         if (-not (Invoke-DockerQuiet -DockerPath $DockerPath -Arguments @(
             "exec", $stageContainer, "sh", "-c", $finalize
         ))) { throw "Could not finalize passwords in the Docker secret volume." }
@@ -147,8 +156,13 @@ function Initialize-SecretVolumes([string]$DockerPath, [string]$EnvironmentFile)
     Write-Step "Copying MySQL passwords into Docker-managed secret volumes"
     $passwordSource = Get-SecretSource -EnvironmentFile $EnvironmentFile -Name "ANINEXUS_MYSQL_PASSWORD_FILE"
     $rootPasswordSource = Get-SecretSource -EnvironmentFile $EnvironmentFile -Name "ANINEXUS_MYSQL_ROOT_PASSWORD_FILE"
+    $assistantKeySource = ""
+    if ((Get-Content -LiteralPath $EnvironmentFile | Where-Object { $_ -match '^\s*AI_ASSISTANT_API_KEY_FILE\s*=' }) -or
+        [Environment]::GetEnvironmentVariable("AI_ASSISTANT_API_KEY_FILE")) {
+        $assistantKeySource = Get-SecretSource -EnvironmentFile $EnvironmentFile -Name "AI_ASSISTANT_API_KEY_FILE"
+    }
     Copy-ToSecretVolume -DockerPath $DockerPath -VolumeName $mysqlSecretVolume -PasswordSource $passwordSource -RootPasswordSource $rootPasswordSource
-    Copy-ToSecretVolume -DockerPath $DockerPath -VolumeName $appSecretVolume -PasswordSource $passwordSource -RootPasswordSource ""
+    Copy-ToSecretVolume -DockerPath $DockerPath -VolumeName $appSecretVolume -PasswordSource $passwordSource -RootPasswordSource "" -AssistantKeySource $assistantKeySource
 }
 
 function Assert-SecretMounts([string]$DockerPath, [string]$EnvironmentFile, [string]$ComposePath, [string]$OverridePath) {
@@ -213,8 +227,6 @@ try {
     if (-not (Test-Path -LiteralPath $envFile)) {
         throw "Production environment file is missing: $envFile"
     }
-    Get-SecretSource -EnvironmentFile $envFile -Name "ANINEXUS_MYSQL_PASSWORD_FILE" | Out-Null
-    Get-SecretSource -EnvironmentFile $envFile -Name "ANINEXUS_MYSQL_ROOT_PASSWORD_FILE" | Out-Null
     Write-Host "Compose file: $composeFile"
     Write-Host "Local secrets override: $localSecretsComposeFile"
     Write-Host "Environment file: $envFile"
@@ -244,22 +256,35 @@ try {
         }
         Write-Step "Starting Docker Desktop"
         Start-Process -FilePath $dockerDesktopPath -WindowStyle Hidden
-        Wait-DockerEngine -DockerPath $dockerCommand.Source -TimeoutSeconds 120
+        Wait-DockerEngine -DockerPath $dockerCommand.Source -TimeoutSeconds 240
     }
 
-    Initialize-SecretVolumes -DockerPath $dockerCommand.Source -EnvironmentFile $envFile
-    Assert-SecretMounts -DockerPath $dockerCommand.Source -EnvironmentFile $envFile -ComposePath $composeFile -OverridePath $localSecretsComposeFile
+    if ((Test-SecretVolume -DockerPath $dockerCommand.Source -VolumeName $mysqlSecretVolume) -and
+        (Test-SecretVolume -DockerPath $dockerCommand.Source -VolumeName $appSecretVolume)) {
+        Write-Step "Reusing existing Docker-managed secret volumes"
+        Assert-SecretMounts -DockerPath $dockerCommand.Source -EnvironmentFile $envFile -ComposePath $composeFile -OverridePath $localSecretsComposeFile
+    }
+    else {
+        Initialize-SecretVolumes -DockerPath $dockerCommand.Source -EnvironmentFile $envFile
+        Assert-SecretMounts -DockerPath $dockerCommand.Source -EnvironmentFile $envFile -ComposePath $composeFile -OverridePath $localSecretsComposeFile
+    }
 
     Write-Step "Starting the isolated production preview"
     $composeArguments = @("compose", "--env-file", $envFile, "-f", $composeFile, "-f", $localSecretsComposeFile, "up", "-d")
     if (-not $SkipBuild) { $composeArguments += "--build" }
-    $composeArguments += @("mysql", "backend", "frontend", "bangumi-refresh")
+    $composeArguments += @("mysql", "backend", "frontend", "bangumi-refresh", "bangumi-archive-sync")
     & $dockerCommand.Source @composeArguments
     if ($LASTEXITCODE -ne 0) { throw "Docker Compose failed to start AniNexus." }
 
     Write-Step "Waiting for services"
     Wait-HttpEndpoint -Url $frontendUrl -TimeoutSeconds 180 -ServiceName "frontend"
     Wait-HttpEndpoint -Url $backendHealthUrl -TimeoutSeconds 120 -ServiceName "backend API through the frontend proxy"
+    foreach ($service in @("bangumi-refresh", "bangumi-archive-sync")) {
+        $runningId = & $dockerCommand.Source compose --env-file $envFile -f $composeFile -f $localSecretsComposeFile ps --status running -q $service
+        if ($LASTEXITCODE -ne 0 -or -not $runningId) {
+            throw "$service did not remain running. Check 'docker compose --env-file .env.production.local -f compose.production.yaml -f compose.production.local-secrets.yaml logs $service'."
+        }
+    }
 
     Write-Host "`nAniNexus production preview is ready." -ForegroundColor Green
     Write-Host "Frontend: $frontendUrl"
@@ -274,6 +299,6 @@ try {
 }
 catch {
     Write-Host "`nStartup failed: $($_.Exception.Message)" -ForegroundColor Red
-    Write-Host "Run 'docker compose --env-file .env.production.local -f compose.production.yaml -f compose.production.local-secrets.yaml logs backend mysql frontend' from $projectRoot for logs."
+    Write-Host "Run 'docker compose --env-file .env.production.local -f compose.production.yaml -f compose.production.local-secrets.yaml logs backend mysql frontend bangumi-refresh bangumi-archive-sync' from $projectRoot for logs."
     exit 1
 }

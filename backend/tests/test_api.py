@@ -1,5 +1,6 @@
 from datetime import UTC, datetime, time, timedelta
 
+import pytest
 from fastapi.testclient import TestClient
 
 from aninexus_backend.api import assistant as assistant_api
@@ -101,7 +102,7 @@ def test_personal_data_is_isolated_between_real_sessions(monkeypatch) -> None:
         assert client.get("/api/v1/schedules").json()["total"] == 0
         assert client.get("/api/v1/reminders").json()["total"] == 0
         assert client.get("/api/v1/profile/avatar").status_code == 404
-        assert client.get("/api/v1/chat/history?thread_id=private-thread").status_code == 403
+        assert client.get("/api/v1/chat/history?thread_id=private-thread").json()["messages"] == []
         assert client.get("/api/v1/auth/export").json()["collections"] == []
         assert client.delete(f"/api/v1/collections/{subject_id}").status_code == 404
         assert client.delete(f"/api/v1/reminders/{subject_id}").status_code == 404
@@ -200,13 +201,16 @@ def test_invites_owner_only_ai_and_disabled_shared_bangumi_sync(monkeypatch) -> 
         ).status_code == 403
         assert client.get("/api/v1/dashboard/stats").status_code == 200
         assert client.get("/api/v1/schedules").status_code == 200
-        assert client.get("/api/v1/assistant/config").status_code == 403
+        assert client.get("/api/v1/assistant/config").status_code == 200
+        assert client.get("/api/v1/assistant/tools").status_code == 200
+        assert client.get("/api/v1/chat/history", params={"thread_id": "guest"}).status_code == 200
         assert client.get("/api/v1/bangumi/status").status_code == 403
         assert client.get("/api/v1/bangumi/calendar").status_code == 404
         assert client.post(
             "/api/v1/collections/sync/bgm", json={"subject_type": 2}
         ).status_code == 404
         client.cookies.clear()
+        assert client.get("/api/v1/assistant/config").status_code == 401
         assert client.post("/api/v1/auth/invite-codes", json={}).status_code == 401
 
 
@@ -865,6 +869,36 @@ def test_save_collection_creates_and_updates_the_sidebar_record() -> None:
     assert item["collection"]["ep_status"] == 2
 
 
+def test_subject_catalog_categories_separate_books_and_other_types() -> None:
+    app = create_app("sqlite+pysqlite:///:memory:", auto_create_tables=True)
+    with TestClient(app) as client:
+        with app.state.session_factory.begin() as session:
+            session.add_all([
+                Subject(
+                    source="bangumi", source_id="11", subject_type=1,
+                    platform="1001", name="Comic",
+                ),
+                Subject(
+                    source="bangumi", source_id="12", subject_type=1,
+                    platform="1002", name="Novel",
+                ),
+                Subject(
+                    source="bangumi", source_id="13", subject_type=1,
+                    platform="1003", name="Art",
+                ),
+                Subject(source="bangumi", source_id="14", subject_type=3, name="Album"),
+                Subject(source="bangumi", source_id="15", subject_type=4, name="Game"),
+                Subject(source="bangumi", source_id="16", subject_type=6, name="Drama"),
+            ])
+        for category, expected in (
+            ("manga", "Comic"), ("novel", "Novel"), ("book", "Art"),
+            ("music", "Album"), ("game", "Game"), ("real", "Drama"),
+        ):
+            response = client.get("/api/v1/subjects", params={"category": category})
+            assert response.status_code == 200
+            assert [item["subject"]["name"] for item in response.json()["items"]] == [expected]
+
+
 def test_subject_catalog_paginates_over_the_complete_result_set() -> None:
     app = create_app("sqlite+pysqlite:///:memory:", auto_create_tables=True)
     with TestClient(app) as client:
@@ -1256,3 +1290,22 @@ def test_scope_classifier_uses_recent_context_for_short_followups(monkeypatch) -
         ],
     )
     assert captured_messages[-1]["content"] == "那第二部呢？"
+
+
+def test_deepseek_scope_classifier_disables_thinking_and_rejects_empty_verdict(monkeypatch) -> None:
+    calls = []
+
+    def fake_completion(**kwargs):
+        calls.append(kwargs)
+        return {"choices": [{"message": {"content": ""}}]}
+
+    monkeypatch.setattr(assistant_api, "request_chat_completion", fake_completion)
+    with pytest.raises(assistant_api.ModelRequestError, match="有效的问题分类结果"):
+        assistant_api._is_in_scope(
+            url="https://api.deepseek.com/v1/chat/completions",
+            api_key="test-key",
+            model="deepseek-v4-flash",
+            provider="deepseek",
+            messages=[{"role": "user", "content": "介绍葬送的芙莉莲"}],
+        )
+    assert calls[0]["thinking"] is False

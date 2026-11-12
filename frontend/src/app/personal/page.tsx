@@ -61,7 +61,7 @@ export default function PersonalPage() {
             <span><strong>追番计划</strong><small>安排本周要看的内容</small></span>
             <ArrowRight size={19} aria-hidden="true" />
           </Link>
-          {user?.is_owner && <Link href="/personal/ai">
+          {user && <Link href="/personal/ai">
             <Bot size={23} aria-hidden="true" />
             <span><strong>AI 角色设置</strong><small>管理仅自己可用的助手角色</small></span>
             <ArrowRight size={19} aria-hidden="true" />

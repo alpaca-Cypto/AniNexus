@@ -21,6 +21,7 @@ def stream_chat_completion(
     tools: list[dict[str, Any]],
     temperature: float,
     max_tokens: int,
+    thinking: bool | None = None,
 ) -> Iterator[dict[str, Any]]:
     """Yield provider chunks immediately; never treat a truncated stream as success."""
     body: dict[str, Any] = {
@@ -29,6 +30,8 @@ def stream_chat_completion(
     }
     if tools:
         body.update(tools=tools, tool_choice="auto")
+    if thinking is not None:
+        body["thinking"] = {"type": "enabled" if thinking else "disabled"}
     headers = {"Content-Type": "application/json", "Accept": "text/event-stream"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
@@ -120,6 +123,7 @@ def request_chat_completion(
     tools: list[dict[str, Any]],
     temperature: float,
     max_tokens: int,
+    thinking: bool | None = None,
 ) -> dict[str, Any]:
     body: dict[str, Any] = {
         "model": model,
@@ -130,6 +134,8 @@ def request_chat_completion(
     if tools:
         body["tools"] = tools
         body["tool_choice"] = "auto"
+    if thinking is not None:
+        body["thinking"] = {"type": "enabled" if thinking else "disabled"}
     payload = json.dumps(body, ensure_ascii=False).encode("utf-8")
     headers = {"Content-Type": "application/json", "Accept": "application/json"}
     if api_key:

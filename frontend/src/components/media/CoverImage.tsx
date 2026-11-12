@@ -9,6 +9,7 @@ type CoverImageProps = Omit<ImageProps, 'src' | 'onError' | 'unoptimized'> & {
   fallback?: ReactNode;
   retryCount?: number;
   onFinalError?: () => void;
+  onMissingCover?: () => void;
 };
 
 interface LoadState {
@@ -30,6 +31,7 @@ export default function CoverImage({
   fallback = <span aria-hidden="true">AN</span>,
   retryCount = 2,
   onFinalError,
+  onMissingCover,
   alt,
   ...imageProps
 }: CoverImageProps) {
@@ -57,6 +59,11 @@ export default function CoverImage({
         if (currentState.attempt >= retryCount) {
           setLoadState({ ...currentState, failed: true, retrying: false });
           onFinalError?.();
+          if (onMissingCover && /^https:\/\/api\.bgm\.tv\/v0\/subjects\/\d+\/image\?type=common$/.test(source)) {
+            void fetch(getCoverImageUrl(source)).then((response) => {
+              if (response.status === 404) onMissingCover();
+            }).catch(() => {});
+          }
           return;
         }
 

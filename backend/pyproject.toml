@@ -30,6 +30,7 @@ aninexus-export-existing-catalog = "aninexus_backend.importers.export_existing_c
 aninexus-transfer-external-links = "aninexus_backend.importers.transfer_external_links:main"
 aninexus-import-public-data = "aninexus_backend.importers.public_catalog:main"
 aninexus-convert-bangumi-archive = "aninexus_backend.importers.bangumi_archive:main"
+aninexus-sync-bangumi-archive = "aninexus_backend.importers.sync_bangumi_archive:main"
 aninexus-refresh-bangumi = "aninexus_backend.importers.refresh_bangumi:main"
 aninexus-plan-bangumi-matches = "aninexus_backend.importers.match_bangumi_catalog:main"
 aninexus-apply-bangumi-matches = "aninexus_backend.importers.apply_bangumi_matches:main"

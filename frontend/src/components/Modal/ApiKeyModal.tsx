@@ -42,7 +42,7 @@ const providerInfo = {
     fields: ['apiKey', 'endpoint']
   },
   moonshot: {
-    name: 'Moonshot',
+    name: 'Kimi (Moonshot AI)',
     description: '月之暗面 Kimi 模型',
     icon: <Server className="w-4 h-4" />,
     fields: ['apiKey', 'endpoint']
@@ -54,7 +54,7 @@ const providerInfo = {
     fields: ['apiKey', 'endpoint']
   },
   zhipu: {
-    name: 'Zhipu AI',
+    name: '智谱 GLM',
     description: '智谱 GLM 大模型',
     icon: <Server className="w-4 h-4" />,
     fields: ['apiKey', 'endpoint']
@@ -72,7 +72,7 @@ const providerInfo = {
     fields: ['apiKey', 'endpoint']
   },
   stepfun: {
-    name: 'StepFun',
+    name: '阶跃星辰 (StepFun)',
     description: '阶跃星辰大模型',
     icon: <Server className="w-4 h-4" />,
     fields: ['apiKey', 'endpoint']
@@ -217,7 +217,7 @@ const ApiKeyModal: React.FC<ApiKeyModalProps> = ({ open, onClose }) => {
       <div className="flex h-full overflow-hidden">
         {/* 左侧服务商列表 */}
         <div className={`w-1/4 ${isDarkMode ? 'dark:bg-gray-800 border-r border-gray-700' : 'bg-gray-50 border-r border-gray-200'} overflow-y-auto`}>
-          {Object.keys(config).map((provider) => {
+          {Object.keys(config).filter((provider) => !['azure', 'anthropic'].includes(provider)).map((provider) => {
             const providerKey = provider as keyof typeof config;
             const isActive = providerKey === selectedProvider;
             const isEnabled = config[providerKey].enabled;

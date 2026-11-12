@@ -222,6 +222,10 @@ export default function SubjectDetailPage() {
   const title = subject.name_cn || subject.name;
   const cover = getSubjectCover(subject);
   const isAnime = subject.type === 2;
+  const isBook = subject.type === 1;
+  const categoryLabel = isAnime ? "动画" : isBook
+    ? subject.platform === "1001" ? "漫画" : subject.platform === "1002" ? "小说" : "书籍"
+    : ({ 3: "音乐", 4: "游戏", 6: "三次元" } as Record<number, string>)[subject.type] || "作品";
   const score = Number(subject.rating?.score || subject.score || 0);
   const tags = subject.tags?.map((tag) => tag.name).filter(Boolean) || [];
 
@@ -240,15 +244,15 @@ export default function SubjectDetailPage() {
 
             <div className="subject-detail__intro">
               <div className="subject-detail__badges">
-                <span>{isAnime ? <Film size={14} /> : <BookOpen size={14} />}{isAnime ? "动画" : "漫画"}</span>
-                {subject.platform && <span>{subject.platform}</span>}
+                <span>{isAnime ? <Film size={14} /> : <BookOpen size={14} />}{categoryLabel}</span>
+                {subject.platform && !isBook && <span>{subject.platform}</span>}
               </div>
               <h1>{title}</h1>
               {subject.name !== title && <p className="subject-detail__original-title">{subject.name}</p>}
 
               <div className="subject-detail__stats">
                 <div><span>评分</span><strong>{score > 0 ? score.toFixed(2) : "暂无"}</strong></div>
-                <div><span>{isAnime ? "集数" : "卷数"}</span><strong>{(isAnime ? subject.eps : subject.volumes) || "未知"}</strong></div>
+                {(isAnime || isBook) && <div><span>{isAnime ? "集数" : "卷数"}</span><strong>{(isAnime ? subject.eps : subject.volumes) || "未知"}</strong></div>}
                 <div><span>年份</span><strong>{subject.date?.slice(0, 4) || "未知"}</strong></div>
               </div>
 
@@ -264,10 +268,10 @@ export default function SubjectDetailPage() {
               <section>
                 <h2>详细信息</h2>
                 <dl className="subject-detail__facts">
-                  <div><dt>内容类型</dt><dd>{isAnime ? "动画" : "漫画 / 书籍"}</dd></div>
+                  <div><dt>内容类型</dt><dd>{categoryLabel}</dd></div>
                   <div><dt>首发日期</dt><dd>{subject.date || "暂无信息"}</dd></div>
-                  <div><dt>{isAnime ? "总集数" : "总卷数"}</dt><dd>{(isAnime ? subject.eps : subject.volumes) || "暂无信息"}</dd></div>
-                  <div><dt>媒体形式</dt><dd>{subject.platform || "暂无信息"}</dd></div>
+                  {(isAnime || isBook) && <div><dt>{isAnime ? "总集数" : "总卷数"}</dt><dd>{(isAnime ? subject.eps : subject.volumes) || "暂无信息"}</dd></div>}
+                  <div><dt>媒体形式</dt><dd>{isBook ? categoryLabel : subject.platform || "暂无信息"}</dd></div>
                   <div><dt>数据来源</dt><dd>{sourceWebsite?.name || subject.source || "暂无信息"}</dd></div>
                 </dl>
               </section>

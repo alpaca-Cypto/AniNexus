@@ -27,6 +27,7 @@ export const ModelSelector = ({ value, onChange, onOpenSettings, serverModel }: 
       });
     }
     return models.filter((model) => {
+      if (model.provider === 'azure' || model.provider === 'anthropic') return false;
       const providerConfig = config[model.provider as keyof typeof config];
       const isServerDefault = Boolean(
         serverModel?.configured
@@ -44,7 +45,6 @@ export const ModelSelector = ({ value, onChange, onOpenSettings, serverModel }: 
         <div className="flex items-center gap-2 min-w-0">
           <Icon icon={model.icon} size={16} />
           <span className="flex-1 min-w-0 truncate">{model.name}</span>
-          <span className="text-xs text-gray-400 ml-2 whitespace-nowrap">{model.provider}</span>
         </div>
       ),
       value: model.id,

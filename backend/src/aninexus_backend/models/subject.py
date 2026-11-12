@@ -7,6 +7,8 @@ from typing import Any
 from sqlalchemy import (
     JSON,
     BigInteger,
+    Boolean,
+    Computed,
     Date,
     DateTime,
     ForeignKey,
@@ -77,6 +79,14 @@ class Subject(Base):
     popularity: Mapped[int | None]
     tags: Mapped[list[str] | None] = mapped_column(JSON)
     metadata_json: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    is_nsfw: Mapped[bool] = mapped_column(
+        Boolean,
+        Computed(
+            "CASE WHEN JSON_EXTRACT(metadata_json, '$.nsfw') = true THEN 1 ELSE 0 END",
+            persisted=False,
+        ),
+        nullable=False,
+    )
 
     source_updated_at: Mapped[datetime | None] = mapped_column(DateTime)
     created_at: Mapped[datetime] = mapped_column(
@@ -85,6 +95,49 @@ class Subject(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, server_default=func.now(), onupdate=func.now()
     )
+
+
+Index(
+    "ix_subject_source_type_nsfw_score",
+    Subject.source,
+    Subject.subject_type,
+    Subject.is_nsfw,
+    Subject.score.desc(),
+    Subject.popularity,
+    Subject.id,
+)
+Index(
+    "ix_subject_type_nsfw_score_popularity",
+    Subject.subject_type,
+    Subject.is_nsfw,
+    Subject.score.desc(),
+    Subject.popularity,
+    Subject.id,
+)
+Index(
+    "ix_subject_type_nsfw_platform_source",
+    Subject.subject_type,
+    Subject.is_nsfw,
+    Subject.platform,
+    Subject.source,
+)
+Index(
+    "ix_subject_type_nsfw_date_score",
+    Subject.subject_type,
+    Subject.is_nsfw,
+    Subject.date.desc(),
+    Subject.score.desc(),
+    Subject.id,
+)
+Index(
+    "ft_subject_title_ngram",
+    Subject.name,
+    Subject.name_cn,
+    Subject.title_english,
+    Subject.title_japanese,
+    mysql_prefix="FULLTEXT",
+    mysql_with_parser="ngram",
+)
 
 
 class SubjectExternalId(Base):

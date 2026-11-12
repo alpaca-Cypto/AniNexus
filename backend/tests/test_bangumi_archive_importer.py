@@ -1,3 +1,4 @@
+import json
 from datetime import datetime
 from pathlib import Path
 
@@ -60,6 +61,25 @@ def test_archive_reader_filters_type_and_nsfw() -> None:
     assert report.accepted == 1
     assert report.skipped_type == 1
     assert report.skipped_nsfw == 1
+
+
+def test_archive_reader_skips_empty_names(tmp_path: Path) -> None:
+    source = tmp_path / "subject.jsonlines"
+    source.write_text(
+        "\n".join(json.dumps(sample_subject(**row)) for row in (
+            {"id": 1, "name": ""},
+            {"id": 2, "name": "   "},
+            {"id": 3},
+        )) + "\n",
+        encoding="utf-8",
+    )
+    report = ArchiveReport()
+
+    batches = list(iter_archive_batches(source, report, {2}, batch_size=10))
+
+    assert [[row["source_id"] for row in batch] for batch in batches] == [["3"]]
+    assert report.skipped_missing_name == 2
+    assert report.accepted == 1
 
 
 def test_archive_conversion_writes_reusable_public_bundle() -> None:
