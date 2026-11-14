@@ -26,6 +26,7 @@ from aninexus_backend.models import Subject
 
 LOGGER = logging.getLogger("aninexus.import.sync_bangumi_archive")
 LATEST_URL = "https://raw.githubusercontent.com/bangumi/Archive/master/aux/latest.json"
+RELEASE_URL = "https://api.github.com/repos/bangumi/Archive/releases/tags/archive"
 ARCHIVE_TYPES = {1, 2, 3, 4, 6}
 SYNC_VERSION = "all-types-v2"
 
@@ -66,9 +67,23 @@ def create_hash_index(path: Path, marker: str) -> sqlite3.Connection:
 
 
 def latest_asset() -> dict:
-    request = Request(LATEST_URL, headers={"User-Agent": "AniNexus archive sync"})
-    with urlopen(request, timeout=30) as response:
-        asset = json.load(response)
+    try:
+        request = Request(LATEST_URL, headers={"User-Agent": "AniNexus archive sync"})
+        with urlopen(request, timeout=30) as response:
+            asset = json.load(response)
+    except OSError:
+        LOGGER.warning("Archive latest.json unavailable; using GitHub Release API")
+        request = Request(RELEASE_URL, headers={"User-Agent": "AniNexus archive sync"})
+        with urlopen(request, timeout=30) as response:
+            release = json.load(response)
+        assets = [
+            item for item in release.get("assets", [])
+            if isinstance(item, dict) and str(item.get("name", "")).endswith(".zip")
+        ]
+        if not assets:
+            raise ValueError("Bangumi Release has no ZIP archive")
+        asset = max(assets, key=lambda item: str(item["name"]))
+        asset = {**asset, "browser_download_url": asset["url"]}
     if not isinstance(asset, dict):
         raise ValueError("Bangumi latest.json is invalid")
     url = asset.get("browser_download_url")
@@ -76,9 +91,11 @@ def latest_asset() -> dict:
     if (
         parsed is None
         or parsed.scheme != "https"
-        or parsed.hostname != "github.com"
-        or not parsed.path.startswith("/bangumi/Archive/releases/download/archive/")
-        or not parsed.path.endswith(".zip")
+        or not (
+            (parsed.hostname == "github.com" and parsed.path.startswith("/bangumi/Archive/releases/download/archive/"))
+            or (parsed.hostname == "api.github.com" and parsed.path.startswith("/repos/bangumi/Archive/releases/assets/"))
+        )
+        or (parsed.hostname == "github.com" and not parsed.path.endswith(".zip"))
     ):
         raise ValueError("Unexpected Bangumi archive URL")
     digest = asset.get("digest")
@@ -91,7 +108,9 @@ def latest_asset() -> dict:
 def download_archive(asset: dict, destination: Path) -> None:
     digest = hashlib.sha256()
     request = Request(
-        asset["browser_download_url"], headers={"User-Agent": "AniNexus archive sync"}
+        asset["browser_download_url"], headers={
+            "User-Agent": "AniNexus archive sync", "Accept": "application/octet-stream"
+        }
     )
     with urlopen(request, timeout=120) as response, destination.open("wb") as output:
         while chunk := response.read(1024 * 1024):
