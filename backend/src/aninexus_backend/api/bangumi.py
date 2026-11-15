@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import json
+import os
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode
-from urllib.request import Request, urlopen
+from urllib.request import ProxyHandler, Request, build_opener, urlopen
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi import Request as FastAPIRequest
@@ -18,6 +19,13 @@ INSECURE_IMAGE_ORIGIN = "http://lain.bgm.tv/"
 SECURE_IMAGE_ORIGIN = "https://lain.bgm.tv/"
 
 
+def open_bangumi_request(request: Request, *, timeout: int):
+    proxy_url = os.getenv("BANGUMI_HTTP_PROXY", "").strip()
+    if proxy_url:
+        return build_opener(ProxyHandler({"https": proxy_url})).open(request, timeout=timeout)
+    return urlopen(request, timeout=timeout)
+
+
 def _request_json(
     path: str,
     *,
@@ -29,7 +37,7 @@ def _request_json(
         headers["Authorization"] = f"Bearer {access_token}"
     request = Request(f"{API_BASE_URL}{path}", headers=headers)
     try:
-        with urlopen(request, timeout=20) as response:  # noqa: S310 - fixed trusted host
+        with open_bangumi_request(request, timeout=20) as response:
             return json.loads(response.read().decode("utf-8"))
     except HTTPError as exc:
         if exc.code == status.HTTP_401_UNAUTHORIZED:

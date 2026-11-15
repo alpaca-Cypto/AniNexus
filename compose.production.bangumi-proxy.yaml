@@ -1,0 +1,29 @@
+services:
+  bangumi-proxy:
+    image: alpine:3.20
+    restart: unless-stopped
+    command: ["/config/mihomo", "-f", "/config/config.yaml", "-d", "/data"]
+    mem_limit: 256m
+    cpus: 0.5
+    volumes:
+      - /srv/aninexus-private/mihomo:/config:ro
+      - mihomo_data:/data
+
+  backend:
+    environment:
+      BANGUMI_HTTP_PROXY: http://bangumi-proxy:7890
+
+  bangumi-refresh:
+    environment:
+      BANGUMI_HTTP_PROXY: http://bangumi-proxy:7890
+
+  frontend:
+    environment:
+      NODE_USE_ENV_PROXY: "1"
+      HTTPS_PROXY: http://bangumi-proxy:7890
+      NO_PROXY: localhost,127.0.0.1,backend,mysql,myanimelist.net,cdn.myanimelist.net,picsum.photos,doubanio.com,.doubanio.com
+
+volumes:
+  mihomo_data:
+    external: true
+    name: aninexus-mihomo-data

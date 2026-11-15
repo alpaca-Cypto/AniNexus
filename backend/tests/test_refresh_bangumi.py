@@ -133,7 +133,7 @@ def test_subject_fetch_retries_truncated_response(monkeypatch):
             raise IncompleteRead(b"partial", 10)
         return BytesIO(b'{"id":326,"type":2,"name":"Cowboy Bebop"}')
 
-    monkeypatch.setattr("aninexus_backend.importers.refresh_bangumi.urlopen", fake_urlopen)
+    monkeypatch.setattr("aninexus_backend.importers.refresh_bangumi.open_bangumi_request", fake_urlopen)
     assert fetch_subject("326", "AniNexus test", sleep=delays.append)["id"] == 326
     assert attempts == 2
     assert delays == [1]

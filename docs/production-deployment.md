@@ -92,6 +92,18 @@ docker compose --env-file .env.production.local -f compose.production.yaml -f co
 
 登录用户可在收藏库保存自己的 Bangumi Access Token，之后导入收藏不必重复填写。Token 经后端验证后按用户加密保存在 `bangumi_credentials` 表，读取状态接口只返回 Bangumi 用户名和是否已配置；用户可在导入弹窗替换或删除 Token，注销 AniNexus 账号时也会删除。生产 Compose 默认从应用数据库密码文件派生独立用途的加密密钥，因此**数据库备份之外还必须保留该密码文件**；轮换数据库密码前应先安排重新加密或通知用户重新保存 Token。若配置独立的 `BANGUMI_TOKEN_KEY_FILE`，文件需至少包含 32 字节随机内容，并在所有后端实例间保持一致。不要把 Token 或密钥提交到版本库。
 
+## Bangumi 出站代理
+
+当部署机无法直连 `api.bgm.tv` 时，可使用 `compose.production.bangumi-proxy.yaml`。把官方 Mihomo Linux 程序放在 `/srv/aninexus-private/mihomo/mihomo`，把自己的 Clash 配置放在同目录的 `config.yaml`；目录权限设为 `700`，配置文件设为 `600`，不要提交订阅地址或节点凭据。配置需要监听容器内的 `7890` 混合端口，并允许同一 Compose 私有网络的容器连接；不要映射代理端口到宿主机。地理数据库位于外部卷 `aninexus-mihomo-data`。
+
+```sh
+docker compose --env-file .env.production.local \
+  -f compose.production.yaml -f compose.production.bangumi-proxy.yaml \
+  up -d bangumi-proxy backend frontend bangumi-refresh
+```
+
+此覆盖配置让后端的 Bangumi 请求、每日刷新和前端的外部 HTTPS 请求使用代理；前端列在 `NO_PROXY` 中的来源仍直连。Archive 下载与网站入站流量沿用原线路。Mihomo 以 `256m` 内存上限运行。通过公开的 `/api/cover?url=...` 接口确认封面返回图片，再检查 `bangumi-refresh` 日志是否完成一轮。当前部署使用的是本机 Clash 配置的快照；订阅节点变化后，需安全更新服务器上的私有配置并重启 `bangumi-proxy`。
+
 ## 配置边界
 
 - 生产配置不挂载前端源码，前端镜像执行 `next build` 后运行 standalone 服务。

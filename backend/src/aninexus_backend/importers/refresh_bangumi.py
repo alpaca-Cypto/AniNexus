@@ -8,13 +8,13 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from http.client import IncompleteRead
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.request import Request
 
 from sqlalchemy import select, update
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
-from aninexus_backend.api.bangumi import API_BASE_URL, fetch_bangumi_calendar
+from aninexus_backend.api.bangumi import API_BASE_URL, fetch_bangumi_calendar, open_bangumi_request
 from aninexus_backend.config import Settings
 from aninexus_backend.db import build_engine
 from aninexus_backend.importers.catalog_matching import plan_subject_matches
@@ -91,7 +91,7 @@ def fetch_subject(subject_id: str, user_agent: str, *, sleep=time.sleep) -> dict
     )
     for attempt in range(3):
         try:
-            with urlopen(request, timeout=20) as response:  # noqa: S310 - fixed host and numeric id
+            with open_bangumi_request(request, timeout=20) as response:
                 payload = json.load(response)
             if not isinstance(payload, dict):
                 raise ValueError(f"Bangumi subject {subject_id} returned an invalid object")
