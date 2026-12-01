@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo } from 'react';
 import { Select, Icon } from '@lobehub/ui';
+import { ProviderIcon } from '@lobehub/icons';
 import { useApiStore } from '@/store/useApiStore';
 import { MODEL_LIST } from '@/store/models';
 import { Settings2 } from 'lucide-react';
@@ -43,7 +44,7 @@ export const ModelSelector = ({ value, onChange, onOpenSettings, serverModel }: 
     }).map((model) => ({
       label: (
         <div className="flex items-center gap-2 min-w-0">
-          <Icon icon={model.icon} size={16} />
+          <ProviderIcon provider={model.provider} type="mono" size={16} />
           <span className="flex-1 min-w-0 truncate">{model.name}</span>
         </div>
       ),

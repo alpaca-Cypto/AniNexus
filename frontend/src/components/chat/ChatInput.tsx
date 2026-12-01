@@ -44,7 +44,7 @@ export const ChatInput = ({
       existingItem => existingItem.id === item.id
     );
     
-    if (!isDuplicate) {
+    if (!isDuplicate && contextItems.length < 10) {
       setContextItems(prev => [...prev, item]);
     }
   };
@@ -56,7 +56,7 @@ export const ChatInput = ({
 
   // 处理发送
   const handleSend = () => {
-    if (!text.trim() && contextItems.length === 0) return;
+    if (loading || (!text.trim() && contextItems.length === 0)) return;
     
     onSend(text, contextItems);
     // 清空文本和胶囊

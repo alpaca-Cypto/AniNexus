@@ -1,6 +1,16 @@
 import { request } from './client';
 
-export const AUTH_CHANGED_EVENT = 'aninexus:auth-changed';
+import { AUTH_CHANGED_EVENT, AUTH_SIGNAL_KEY } from './authSignals';
+export { AUTH_CHANGED_EVENT, AUTH_SIGNAL_KEY } from './authSignals';
+
+export function notifyAuthChanged(user: AccountUser | null) {
+  window.dispatchEvent(new CustomEvent(AUTH_CHANGED_EVENT, { detail: user }));
+  try {
+    localStorage.setItem(AUTH_SIGNAL_KEY, crypto.randomUUID?.() ?? String(Date.now()));
+  } catch {
+    // The current tab has already received the event.
+  }
+}
 
 export interface AccountUser {
   id: number;
@@ -59,7 +69,7 @@ export const accountService = {
       method: 'POST',
       body: JSON.stringify(credentials),
     }),
-  me: () => request<AccountUser>('/auth/me'),
+  me: (signal?: AbortSignal) => request<AccountUser>('/auth/me', { signal, cache: 'no-store' }),
   exportCollections: () => request<CollectionExport>('/auth/export'),
   deleteAccount: (password: string) => request<void>('/auth/me', {
     method: 'DELETE',

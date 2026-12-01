@@ -1,9 +1,14 @@
+import json
 import re
+import unicodedata
 from collections import Counter
+from collections.abc import Iterator
 from datetime import date
+from time import perf_counter
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi.responses import StreamingResponse
 from sqlalchemy import String, case, cast, false, func, literal, or_, select, text
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.elements import ColumnElement
@@ -13,6 +18,13 @@ from aninexus_backend.db import get_session
 from aninexus_backend.models import Subject
 
 router = APIRouter(prefix="/subjects", tags=["subjects"])
+SERIES_ALIASES = dict.fromkeys(("火影", "火影忍者", "naruto", "ナルト"), "naruto-v1")
+# Main series, Shippuden, official films and the Boruto continuation.
+SERIES_TITLE_PREFIXES = {
+    "naruto-v1": ("火影忍者", "火影忍者疾风传", "博人传", "Naruto:", "Naruto Movie ",
+                  "The Last: Naruto", "Boruto:", "NARUTO -ナルト-", "劇場版 NARUTO",
+                  "劇場版NARUTO", "-ナルト- 疾風伝", "BORUTO -NARUTO"),
+}
 CatalogCategory = Literal[
     "anime", "manga", "novel", "book", "music", "game", "real"
 ]
@@ -99,6 +111,8 @@ def _similar_subjects(
     subject: Subject,
     limit: int,
     dimensions: set[str] | None = None,
+    *,
+    candidate_filters: tuple[ColumnElement[bool], ...] = (),
 ) -> list[dict]:
     criteria = _similarity_criteria(subject, dimensions)
     if not criteria:
@@ -118,7 +132,7 @@ def _similar_subjects(
 
     statement = (
         select(Subject, relevance)
-        .where(*filters)
+        .where(*filters, *candidate_filters)
         .order_by(
             relevance.desc(),
             Subject.score.desc(),
@@ -174,10 +188,30 @@ def _similar_subjects(
     return recommendations
 
 
-@router.get("")
+def category_filters(category: CatalogCategory):
+    filters = []
+    category_type = {
+        "anime": 2, "manga": 1, "novel": 1, "book": 1,
+        "music": 3, "game": 4, "real": 6,
+    }
+    filters.append(Subject.subject_type == category_type[category])
+    if category == "manga":
+        filters.append(or_(Subject.source != "bangumi", Subject.platform == "1001"))
+    elif category == "novel":
+        filters.append(Subject.source == "bangumi")
+        filters.append(Subject.platform == "1002")
+    elif category == "book":
+        filters.append(Subject.source == "bangumi")
+        filters.append(or_(
+            Subject.platform.is_(None), Subject.platform.not_in(("1001", "1002"))
+        ))
+    return filters
+
+
+@router.get("", response_model=None)
 def list_subjects(
     request: Request,
-    session: Annotated[Session, Depends(get_session)],
+    response: Response,
     q: Annotated[str | None, Query(max_length=200)] = None,
     type: Annotated[int | None, Query(ge=1)] = None,
     category: CatalogCategory | None = None,
@@ -187,34 +221,44 @@ def list_subjects(
     score_from: Annotated[float | None, Query(ge=0, le=10)] = None,
     include_nsfw: bool = False,
     sort: Literal["score", "date", "title"] = "score",
-) -> dict:
+    stream: bool = False,
+    part: Literal["page", "count", "both"] = "both",
+    submitted: bool = False,
+) -> dict | StreamingResponse:
+    catalog_source = request.app.state.catalog_source_mode
+    keyword = (q or "").strip()
+    series = SERIES_ALIASES.get(unicodedata.normalize("NFKC", keyword).casefold())
+    filter_key = (
+        catalog_source, request.app.state.search_catalog_revision,
+        ("series", series) if series else ("keyword", keyword),
+        type, category, year_from, score_from, include_nsfw,
+    )
+    search_load = request.app.state.search_load
+    if submitted and keyword and part != "count":
+        search_load.submit()
     filters = []
-    if request.app.state.catalog_source_mode == "bangumi":
+    if catalog_source == "bangumi":
         filters.append(Subject.source == "bangumi")
     if not include_nsfw:
         filters.append(Subject.is_nsfw == false())
     if type is not None:
         filters.append(Subject.subject_type == type)
     if category is not None:
-        category_type = {
-            "anime": 2, "manga": 1, "novel": 1, "book": 1,
-            "music": 3, "game": 4, "real": 6,
-        }
-        filters.append(Subject.subject_type == category_type[category])
-        if category == "manga":
-            filters.append(or_(Subject.source != "bangumi", Subject.platform == "1001"))
-        elif category == "novel":
-            filters.append(Subject.source == "bangumi")
-            filters.append(Subject.platform == "1002")
-        elif category == "book":
-            filters.append(Subject.source == "bangumi")
-            filters.append(or_(
-                Subject.platform.is_(None), Subject.platform.not_in(("1001", "1002"))
-            ))
-    if q and q.strip():
-        keyword = q.strip()
+        filters.extend(category_filters(category))
+    if series:
+        titles = (Subject.name, Subject.name_cn, Subject.title_english, Subject.title_japanese)
+        filters.append(or_(
+            *(title.in_(("Naruto", "NARUTO", "ナルト", "NARUTO -ナルト-")) for title in titles),
+            *(title.like(f"{_escape_like(prefix)}%", escape="\\")
+              for title in titles for prefix in SERIES_TITLE_PREFIXES[series]),
+        ))
+    elif keyword:
         pattern = f"%{_escape_like(keyword)}%"
-        if session.get_bind().dialect.name == "mysql" and len(keyword) >= 3 and keyword.isalnum():
+        if (
+            request.app.state.engine.dialect.name == "mysql"
+            and len(keyword) >= 3
+            and keyword.isalnum()
+        ):
             filters.append(
                 text(
                     "MATCH(name, name_cn, title_english, title_japanese) "
@@ -234,25 +278,65 @@ def list_subjects(
     if score_from is not None:
         filters.append(Subject.score >= score_from)
 
-    total = session.scalar(select(func.count()).select_from(Subject).where(*filters)) or 0
+    session_factory = request.app.state.session_factory
+
+    def load_total() -> int:
+        with search_load.database(session_factory, "count") as session:
+            return session.scalar(select(func.count()).select_from(Subject).where(*filters)) or 0
+
     ordering = {
         "score": (Subject.score.desc(), Subject.popularity.asc()),
         "date": (Subject.date.desc(), Subject.score.desc()),
         "title": (func.coalesce(Subject.name_cn, Subject.name).asc(), Subject.id.asc()),
     }[sort]
-    statement = (
-        select(Subject)
-        .where(*filters)
-        .order_by(*ordering, Subject.id.asc())
-        .offset(offset)
-        .limit(limit)
-    )
-    return {
-        "total": total,
-        "items": [
-            serialize_catalog_item(item) for item in session.scalars(statement)
-        ],
-    }
+    statement = select(Subject).where(*filters).order_by(*ordering, Subject.id.asc())
+
+    def get_items(page_offset: int, page_limit: int) -> list[dict]:
+        def load_items() -> list[dict]:
+            with search_load.database(session_factory, "page") as session:
+                page = statement.offset(page_offset).limit(page_limit)
+                return [serialize_catalog_item(item) for item in session.scalars(page)]
+
+        key = (*filter_key, sort, page_limit, page_offset)
+        return request.app.state.search_pages.get_or_load(key, load_items)
+
+    def get_total() -> int:
+        return request.app.state.search_totals.get_or_load(filter_key, load_total)
+
+    def get_page() -> dict:
+        items = get_items(offset, limit + 1)
+        return {"items": items[:limit], "has_more": len(items) > limit}
+
+    if stream:
+        items = get_page()["items"]
+
+        def events() -> Iterator[str]:
+            for start in range(0, len(items), 6):
+                yield f"data: {json.dumps({'items': items[start:start + 6]})}\n\n"
+            try:
+                yield f"data: {json.dumps({'total': get_total()})}\n\n"
+            except HTTPException:
+                yield f"data: {json.dumps({'error': '搜索暂时繁忙，请重试'})}\n\n"
+
+        return StreamingResponse(
+            events(), media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"},
+        )
+
+    timings = []
+    result = {}
+    if part != "count":
+        started = perf_counter()
+        result.update(get_page())
+        timings.append(f"page;dur={(perf_counter() - started) * 1000:.2f}")
+    if part != "page":
+        started = perf_counter()
+        result["total"] = get_total()
+        timings.append(f"count;dur={(perf_counter() - started) * 1000:.2f}")
+    response.headers["Server-Timing"] = ", ".join(timings)
+    if part == "both":
+        result.pop("has_more")
+    return result
 
 
 @router.get("/{subject_id}")

@@ -57,8 +57,18 @@ class TasteProfileInput(ToolInput):
 
 
 class LibraryRecommendationInput(ToolInput):
-    subject_type: int = Field(default=2, ge=1)
+    category: Literal["anime", "manga", "novel", "music", "game"] | None = None
+    subject_type: int | None = Field(default=None, ge=1, le=6)
     seed_subject_ids: list[int] = Field(default_factory=list, max_length=10)
+    seed_collection_status: int | None = Field(
+        default=None,
+        ge=1,
+        le=5,
+        description=(
+            "未指定 seed_subject_ids 时，只用此状态的收藏作为推荐种子。"
+            "1=想看，2=看过，3=在看，4=搁置，5=抛弃。"
+        ),
+    )
     dimensions: list[SimilarityDimension] = Field(default_factory=list, max_length=6)
     min_subject_score: float = Field(default=6, ge=0, le=10)
     exclude_collected: bool = True

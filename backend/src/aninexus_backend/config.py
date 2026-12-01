@@ -31,6 +31,7 @@ class Settings:
     registration_invite_required: bool
     owner_user_id: int | None
     bangumi_sync_enabled: bool
+    assistant_allowed_endpoints: tuple[str, ...] = ()
 
     @classmethod
     def from_environment(cls) -> Settings:
@@ -100,6 +101,11 @@ class Settings:
             assistant_api_key=assistant_api_key,
             assistant_provider=os.getenv("AI_ASSISTANT_PROVIDER", "deepseek").strip(),
             assistant_model=os.getenv("AI_ASSISTANT_MODEL", "deepseek-v4-flash").strip(),
+            assistant_allowed_endpoints=tuple(
+                value.strip().rstrip("/")
+                for value in os.getenv("AI_ASSISTANT_ALLOWED_ENDPOINTS", "").split(",")
+                if value.strip()
+            ),
             assistant_endpoint=os.getenv("AI_ASSISTANT_ENDPOINT", "").strip() or None,
             session_cookie_secure=os.getenv("SESSION_COOKIE_SECURE", "false").lower()
             in {"1", "true", "yes", "on"},

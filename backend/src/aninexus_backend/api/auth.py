@@ -31,6 +31,8 @@ from aninexus_backend.models import (
     BangumiCredential,
     CaptchaChallenge,
     ChatMessage,
+    ChatThread,
+    ChatTurnIndex,
     Collection,
     InviteCode,
     Schedule,
@@ -331,9 +333,13 @@ def delete_account(
     session: Annotated[Session, Depends(get_session)],
     user_id: Annotated[int, Depends(current_user_id)],
 ) -> None:
-    user = session.get(User, user_id)
+    user = session.get(User, user_id, with_for_update=True)
     if user is None or not verify_password(payload.password, user.password_hash):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="密码错误")
+    list(session.scalars(select(ChatThread.id).where(ChatThread.user_id == user_id)
+                         .order_by(ChatThread.id).with_for_update()))
+    session.execute(delete(ChatTurnIndex).where(ChatTurnIndex.user_id == user_id))
+    session.execute(delete(ChatThread).where(ChatThread.user_id == user_id))
     session.execute(delete(ChatMessage).where(ChatMessage.user_id == user_id))
     session.execute(delete(Collection).where(Collection.user_id == user_id))
     session.execute(delete(Schedule).where(Schedule.user_id == user_id))

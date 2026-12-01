@@ -73,3 +73,17 @@
 }
 .search-portal__cover>.search-portal__favorite svg{width:22px;height:22px}
  .search-portal__no-cover-heading{margin:18px 0 0;padding-top:18px;border-top:1px solid var(--search-line);color:var(--search-muted);font-size:15px;font-weight:700}
+.search-portal__retry {
+  margin-top: 16px;
+  min-height: 42px;
+  padding-inline: 16px;
+  border: 1px solid var(--search-line);
+  border-radius: 999px;
+  background: var(--search-surface);
+  color: var(--search-dark);
+  cursor: pointer;
+}
+
+.search-portal__retry:hover {
+  border-color: var(--search-primary);
+}

@@ -59,7 +59,7 @@ export default function CoverImage({
         if (currentState.attempt >= retryCount) {
           setLoadState({ ...currentState, failed: true, retrying: false });
           onFinalError?.();
-          if (onMissingCover && /^https:\/\/api\.bgm\.tv\/v0\/subjects\/\d+\/image\?type=common$/.test(source)) {
+          if (onMissingCover && /^https:\/\//i.test(source)) {
             void fetch(getCoverImageUrl(source)).then((response) => {
               if (response.status === 404) onMissingCover();
             }).catch(() => {});

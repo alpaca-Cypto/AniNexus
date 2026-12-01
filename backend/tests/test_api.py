@@ -1,3 +1,4 @@
+import json
 from datetime import UTC, datetime, time, timedelta
 
 import pytest
@@ -1178,13 +1179,124 @@ def test_assistant_read_only_tools_cover_library_search_profile_and_recommendati
         assert recommendations["items"][0]["reasons"]
 
 
-def test_assistant_chat_executes_tools_and_persists_visible_messages(monkeypatch) -> None:
+def test_library_recommendations_filter_collections_before_ranking(monkeypatch) -> None:
+    app = create_app("sqlite+pysqlite:///:memory:", auto_create_tables=True)
+    with TestClient(app) as client:
+        with app.state.session_factory.begin() as session:
+            subjects = [
+                Subject(
+                    source="bangumi",
+                    source_id=str(index),
+                    subject_type=2,
+                    name=f"Fantasy {index}",
+                    image="https://lain.bgm.tv/pic/cover/l/example.jpg" if index == 31 else None,
+                    score=score,
+                    tags=["Fantasy"],
+                )
+                for index, score in enumerate([9.0] * 31 + [8.0, 7.0])
+            ]
+            session.add_all(subjects)
+            session.flush()
+            watching_id, *watched_ids = [subject.id for subject in subjects[:31]]
+            candidate_ids = [subject.id for subject in subjects[31:]]
+
+        for subject_id in watched_ids:
+            saved = client.put(
+                f"/api/v1/collections/{subject_id}",
+                json={"type": 2, "rate": 10},
+            )
+            assert saved.status_code == 200
+        saved = client.put(f"/api/v1/collections/{watching_id}", json={"type": 3})
+        assert saved.status_code == 200
+
+        url = "/api/v1/assistant/tools/recommend_from_my_library"
+        arguments = {"seed_collection_status": 3, "dimensions": ["tag"]}
+        for limit in (1, 3):
+            response = client.post(url, json={"arguments": {**arguments, "limit": limit}})
+            assert response.status_code == 200
+            result = response.json()
+            assert [seed["subject_id"] for seed in result["seed_subjects"]] == [watching_id]
+            assert [item["subject_id"] for item in result["items"]] == candidate_ids[:limit]
+            assert all(not item["already_collected"] for item in result["items"])
+
+        invalid = client.post(url, json={"arguments": {**arguments, "limit": 0}})
+        assert invalid.status_code == 422
+
+        def fake_stream(**kwargs):
+            last_message = kwargs["messages"][-1]
+            if last_message["role"] == "tool":
+                result = json.loads(last_message["content"])
+                assert [item["subject_id"] for item in result["items"]] == candidate_ids
+                yield {
+                    "choices": [{
+                        "delta": {"content": "只找到两部未收藏的相似作品。"},
+                        "finish_reason": "stop",
+                    }],
+                }
+                return
+            yield {
+                "choices": [{
+                    "delta": {"tool_calls": [{
+                        "index": 0,
+                        "id": "call-recommendation",
+                        "type": "function",
+                        "function": {
+                            "name": "recommend_from_my_library",
+                            "arguments": json.dumps({**arguments, "limit": 3}),
+                        },
+                    }]},
+                    "finish_reason": "tool_calls",
+                }],
+            }
+
+        monkeypatch.setattr(assistant_api, "request_chat_completion", lambda **kwargs: {
+            "choices": [{"message": {"content": "IN_SCOPE"}}],
+        })
+        monkeypatch.setattr(assistant_api, "stream_chat_completion", fake_stream)
+        chat = client.post(
+            "/api/v1/chat",
+            json={
+                "messages": [{"role": "user", "content": "按我正在看的番推荐三部未收藏的作品"}],
+                "provider": "ollama",
+                "model": "test-model",
+                "thread_id": "recommendation-thread",
+            },
+        )
+        assert chat.status_code == 200
+        assert "event: tool_end" in chat.text
+        assert "只找到两部未收藏的相似作品。" in chat.text
+        assert "event: done" in chat.text
+        history = client.get("/api/v1/chat/history", params={
+            "thread_id": "recommendation-thread", "details": True,
+        }).json()["messages"][-1]
+        expected_subjects = [
+            {"id": candidate_ids[0], "title": "Fantasy 31",
+             "cover": "https://lain.bgm.tv/pic/cover/l/example.jpg"},
+            {"id": candidate_ids[1], "title": "Fantasy 32", "cover": None},
+        ]
+        assert history["subjects"] == expected_subjects
+        done_event = next(event for event in chat.text.split("\n\n") if event.startswith("event: done\n"))
+        assert json.loads(done_event.split("\ndata: ", 1)[1])["subjects"] == expected_subjects
+        assert "toolCalls" not in history
+        assert "seed_subjects" not in chat.text
+
+
+@pytest.mark.parametrize("final_chunks, expected", [
+    (("尚未", "同步收藏。"), "尚未同步收藏。"),
+    (("找到一部作品，sub", "ject_id: 42"), "这次没能整理出可展示的正文，请重试。"),
+    (("以悬疑为关键词检索动画（subject_", "type=2），返回 0 条。"), "以悬疑为关键词检索动画，返回 0 条。"),
+    (("只检索 `subject_type = 2`，找到两部作品。",), "只检索 动画，找到两部作品。"),
+])
+def test_assistant_chat_executes_tools_and_persists_visible_messages(
+    monkeypatch, final_chunks, expected,
+) -> None:
     calls = 0
 
     def fake_stream(**kwargs):
         nonlocal calls
         calls += 1
         if calls == 1:
+            yield {"choices": [{"delta": {"content": "让我调用 get_my_collection_overview 查一查。"}}]}
             yield {"choices": [{"delta": {"tool_calls": [{
                 "index": 0, "id": "call-overview", "type": "function",
                 "function": {"name": "get_my_collection_overview", "arguments": "{"},
@@ -1194,7 +1306,7 @@ def test_assistant_chat_executes_tools_and_persists_visible_messages(monkeypatch
             }]}, "finish_reason": "tool_calls"}]}
         else:
             assert kwargs["messages"][-1]["role"] == "tool"
-            for content in ("尚未", "同步收藏。"):
+            for content in final_chunks:
                 yield {"choices": [{"delta": {"content": content}}]}
             yield {"choices": [{"delta": {}, "finish_reason": "stop"}]}
 
@@ -1220,13 +1332,16 @@ def test_assistant_chat_executes_tools_and_persists_visible_messages(monkeypatch
 
     assert response.status_code == 200
     assert "event: tool_start" in response.text
-    assert "get_my_collection_overview" in response.text
-    assert response.text.count("event: message_chunk") == 2
-    assert "尚未" in response.text and "同步收藏。" in response.text
+    assert "正在查询你的收藏" in response.text
+    assert "get_my_collection_overview" not in response.text
+    assert "call-overview" not in response.text
+    assert response.text.count("event: message_chunk") == 1
+    assert expected in response.text
+    assert "subject_id" not in response.text
     assert response.headers["x-accel-buffering"] == "no"
     assert history.json()["messages"] == [
         {"role": "user", "content": "看看我的收藏"},
-        {"role": "assistant", "content": "尚未同步收藏。"},
+        {"role": "assistant", "content": expected},
     ]
 
 
@@ -1302,10 +1417,51 @@ def test_deepseek_scope_classifier_disables_thinking_and_rejects_empty_verdict(m
     monkeypatch.setattr(assistant_api, "request_chat_completion", fake_completion)
     with pytest.raises(assistant_api.ModelRequestError, match="有效的问题分类结果"):
         assistant_api._is_in_scope(
-            url="https://api.deepseek.com/v1/chat/completions",
+            url="https://api.deepseek.com/chat/completions",
             api_key="test-key",
             model="deepseek-v4-flash",
             provider="deepseek",
             messages=[{"role": "user", "content": "介绍葬送的芙莉莲"}],
         )
-    assert calls[0]["thinking"] is False
+    assert len(calls) == 2
+    assert all(call["thinking"] is False and call["json_output"] for call in calls)
+
+
+@pytest.mark.parametrize(
+    "first_result",
+    [
+        {"finish_reason": "length", "message": {"content": "", "reasoning_content": "processing"}},
+        {"finish_reason": "stop", "message": {"content": "判定结果需要解释"}},
+    ],
+)
+def test_chat_recovers_from_incomplete_scope_response(monkeypatch, first_result) -> None:
+    monkeypatch.setenv("AI_ASSISTANT_API_KEY", "test-only")
+    monkeypatch.setenv("AI_ASSISTANT_PROVIDER", "deepseek")
+    monkeypatch.setenv("AI_ASSISTANT_ENDPOINT", "https://api.deepseek.com")
+    calls = []
+
+    def fake_completion(**kwargs):
+        calls.append(kwargs)
+        choice = first_result if len(calls) == 1 else {
+            "finish_reason": "stop", "message": {"content": '{"verdict":"IN_SCOPE"}'},
+        }
+        return {"choices": [choice]}
+
+    def fake_stream(**kwargs):
+        assert "搜一下与火影忍者相似的动漫" == kwargs["messages"][-1]["content"]
+        yield {"choices": [{"delta": {"content": "搜索结果"}, "finish_reason": "stop"}]}
+
+    monkeypatch.setattr(assistant_api, "request_chat_completion", fake_completion)
+    monkeypatch.setattr(assistant_api, "stream_chat_completion", fake_stream)
+    app = create_app("sqlite+pysqlite:///:memory:", auto_create_tables=True)
+    with TestClient(app) as client:
+        result = client.post("/api/v1/chat", json={
+            "provider": "deepseek", "model": "deepseek-v4-flash",
+            "messages": [{"role": "user", "content": "搜一下与火影忍者相似的动漫"}],
+        })
+
+    assert result.status_code == 200
+    assert "event: done" in result.text
+    assert len(calls) == 2
+    assert 8 < calls[0]["max_tokens"] < calls[1]["max_tokens"]
+    assert all(call["thinking"] is False and call["json_output"] for call in calls)

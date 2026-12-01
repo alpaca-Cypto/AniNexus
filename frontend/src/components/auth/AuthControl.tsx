@@ -9,8 +9,10 @@ import Link from 'next/link';
 import { FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   accountService,
-  AccountUser,
   AUTH_CHANGED_EVENT,
+  AUTH_SIGNAL_KEY,
+  AccountUser,
+  notifyAuthChanged,
   CaptchaChallenge,
 } from '@/services/account';
 import { USER_AVATAR_UPDATED_EVENT } from '@/services/profile';
@@ -47,20 +49,34 @@ export function AuthControl() {
 
   useEffect(() => {
     let active = true;
-    void accountService.me()
+    let generation = 0;
+    try { localStorage.removeItem('chat-storage'); } catch { /* Storage may be disabled. */ }
+    const refresh = () => {
+      const version = ++generation;
+      void accountService.me()
       .then((account) => {
-        if (active) setUser(account);
+        if (active && version === generation) setUser(account);
       })
       .catch(() => {
+        if (!active || version !== generation) return;
         localStorage.removeItem('token');
         useApiStore.getState().clearAllKeys();
         if (active) setUser(null);
       })
       .finally(() => {
-        if (active) setChecking(false);
+        if (active && version === generation) setChecking(false);
       });
+    };
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === AUTH_SIGNAL_KEY || event.key === null) refresh();
+    };
+    window.addEventListener('storage', onStorage);
+    window.addEventListener(AUTH_CHANGED_EVENT, refresh);
+    refresh();
     return () => {
       active = false;
+      window.removeEventListener('storage', onStorage);
+      window.removeEventListener(AUTH_CHANGED_EVENT, refresh);
     };
   }, []);
 
@@ -128,7 +144,7 @@ export function AuthControl() {
       setUser(result.user);
       setOpen(false);
       resetForm();
-      window.dispatchEvent(new CustomEvent(AUTH_CHANGED_EVENT, { detail: result.user }));
+      notifyAuthChanged(result.user);
       toast.success(mode === 'login' ? '登录成功' : '账号创建成功');
     } catch (error) {
       toast.error({
@@ -150,7 +166,7 @@ export function AuthControl() {
     localStorage.removeItem('token');
     useApiStore.getState().clearAllKeys();
     setUser(null);
-    window.dispatchEvent(new CustomEvent(AUTH_CHANGED_EVENT, { detail: null }));
+    notifyAuthChanged(null);
     window.dispatchEvent(new CustomEvent(USER_AVATAR_UPDATED_EVENT, { detail: null }));
     toast.success('已退出登录');
   };
@@ -180,7 +196,7 @@ export function AuthControl() {
       setUser(null);
       setDeleteOpen(false);
       setDeletePassword('');
-      window.dispatchEvent(new CustomEvent(AUTH_CHANGED_EVENT, { detail: null }));
+      notifyAuthChanged(null);
       window.dispatchEvent(new CustomEvent(USER_AVATAR_UPDATED_EVENT, { detail: null }));
       toast.success('账号与个人数据已删除');
     } catch (error) {

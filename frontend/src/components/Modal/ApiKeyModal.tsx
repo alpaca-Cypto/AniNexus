@@ -183,7 +183,7 @@ const ApiKeyModal: React.FC<ApiKeyModalProps> = ({ open, onClose }) => {
     azure: { enabled: false, apiKey: '', endpoint: '', deploymentName: '', apiVersion: '2024-02-15-preview' },
     google: { enabled: false, apiKey: '', endpoint: 'https://generativelanguage.googleapis.com/v1beta/openai/' },
     anthropic: { enabled: false, apiKey: '', endpoint: 'https://api.anthropic.com' },
-    deepseek: { enabled: false, apiKey: '', endpoint: 'https://api.deepseek.com/v1' },
+    deepseek: { enabled: false, apiKey: '', endpoint: 'https://api.deepseek.com' },
     moonshot: { enabled: false, apiKey: '', endpoint: 'https://api.moonshot.cn/v1' },
     qwen: { enabled: false, apiKey: '', endpoint: 'https://dashscope.aliyuncs.com/compatible-mode/v1' },
     zhipu: { enabled: false, apiKey: '', endpoint: 'https://open.bigmodel.cn/api/paas/v4' },

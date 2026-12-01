@@ -1,5 +1,6 @@
 import io
 import json
+from urllib.error import HTTPError
 
 import pytest
 from fastapi.testclient import TestClient
@@ -7,6 +8,19 @@ from fastapi.testclient import TestClient
 from aninexus_backend.api import assistant
 from aninexus_backend.assistant import llm
 from aninexus_backend.main import create_app
+
+
+def test_provider_auth_error_omits_internal_response(monkeypatch):
+    def rejected(request, **kwargs):
+        body = io.BytesIO(b'{"error":{"message":"Invalid key abc123","request_id":"trace-123"}}')
+        raise HTTPError(request.full_url, 401, "Unauthorized", {}, body)
+
+    monkeypatch.setattr(llm, "urlopen", rejected)
+    with pytest.raises(llm.ModelRequestError, match="^模型服务认证失败，请检查 API Key$"):
+        llm.request_chat_completion(
+            url="http://localhost/v1/chat/completions", api_key="test", model="test",
+            messages=[], tools=[], temperature=0, max_tokens=10,
+        )
 
 
 def test_provider_stream_yields_before_reading_the_next_event(monkeypatch):
@@ -80,7 +94,7 @@ def test_interrupted_chat_emits_error_without_done_or_completed_history(monkeypa
             "provider": "ollama", "thread_id": "interrupted",
         })
         history = client.get("/api/v1/chat/history?thread_id=interrupted").json()
-    assert "部分回答" in response.text
+    assert "部分回答" not in response.text
     assert "event: error" in response.text
     assert "event: done" not in response.text
-    assert [message["role"] for message in history["messages"]] == ["user"]
+    assert history["messages"] == []

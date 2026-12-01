@@ -9,6 +9,8 @@ const UPSTREAM_TIMEOUT_MS = 8_000;
 const UPSTREAM_ATTEMPTS = 3;
 const MAX_REDIRECTS = 3;
 const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
+class MissingCoverError extends Error {}
+
 const ALLOWED_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/avif', 'image/gif']);
 
 const ALLOWED_HOSTS = new Set([
@@ -107,11 +109,15 @@ async function fetchCover(url: URL): Promise<CoverCacheEntry> {
           if (!location || redirectCount === MAX_REDIRECTS) throw new Error('Too many cover redirects');
           currentUrl = normalizeUpstreamUrl(new URL(location, currentUrl).toString());
           if (url.hostname === 'api.bgm.tv' && currentUrl.pathname === '/img/no_icon_subject.png') {
-            throw new Error('Bangumi has no subject cover');
+            throw new MissingCoverError();
           }
           continue;
         }
 
+        if (response.status === 404 || response.status === 410) {
+          await response.body?.cancel();
+          throw new MissingCoverError();
+        }
         const contentType = (response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
         if (!response.ok || !ALLOWED_IMAGE_TYPES.has(contentType)) {
           await response.body?.cancel();
@@ -150,7 +156,7 @@ async function fetchCover(url: URL): Promise<CoverCacheEntry> {
       }
       throw new Error('Too many cover redirects');
     } catch (error) {
-      if (error instanceof Error && error.message === 'Bangumi has no subject cover') throw error;
+      if (error instanceof MissingCoverError) throw error;
       lastError = error;
       if (attempt < UPSTREAM_ATTEMPTS - 1) {
         await new Promise((resolve) => setTimeout(resolve, 250 * (attempt + 1)));
@@ -207,8 +213,8 @@ export async function GET(request: Request) {
     cacheEntry(cacheKey, entry);
     return imageResponse(entry, 'MISS');
   } catch (error) {
-    if (error instanceof Error && error.message === 'Bangumi has no subject cover') {
-      return new NextResponse('No subject cover', { status: 404 });
+    if (error instanceof MissingCoverError) {
+      return new NextResponse('No subject cover', { status: 404, headers: { 'Cache-Control': 'public, max-age=300' } });
     }
     console.error('[cover] Upstream image failed', upstreamUrl.hostname, error);
     return new NextResponse('Cover image temporarily unavailable', {
@@ -217,5 +223,43 @@ export async function GET(request: Request) {
     });
   } finally {
     if (inFlight.get(cacheKey) === pending) inFlight.delete(cacheKey);
+  }
+}
+
+
+// The Bangumi lookup redirects to either the cover or its placeholder.
+export async function HEAD(request: Request) {
+  const rawUrl = new URL(request.url).searchParams.get('url');
+  let url: URL;
+  try {
+    url = normalizeUpstreamUrl(rawUrl ?? '');
+    if (url.hostname !== 'api.bgm.tv') return new NextResponse(null, { status: 400 });
+  } catch {
+    return new NextResponse(null, { status: 400 });
+  }
+
+  try {
+    const status = await withUpstreamSlot(async () => {
+      const response = await fetch(url, {
+        cache: 'no-store',
+        redirect: 'manual',
+        signal: AbortSignal.any([request.signal, AbortSignal.timeout(UPSTREAM_TIMEOUT_MS)]),
+      });
+      await response.body?.cancel();
+      if (response.status === 404 || response.status === 410) return 404;
+      if (response.ok && response.headers.get('content-type')?.startsWith('image/')) return 204;
+      const location = response.headers.get('location');
+      if (response.status >= 300 && response.status < 400 && location) {
+        const destination = normalizeUpstreamUrl(new URL(location, url).toString());
+        return destination.pathname === '/img/no_icon_subject.png' ? 404 : 204;
+      }
+      return 502;
+    });
+    return new NextResponse(null, {
+      status,
+      headers: { 'Cache-Control': status === 502 ? 'no-store' : 'public, max-age=300' },
+    });
+  } catch {
+    return new NextResponse(null, { status: 502, headers: { 'Cache-Control': 'no-store' } });
   }
 }

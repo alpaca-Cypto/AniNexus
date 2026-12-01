@@ -1,3 +1,6 @@
+import { AUTH_CHANGED_EVENT } from "@/services/account";
+import { request } from "@/services/client";
+import type { Message, ReplySubject, Session } from "@/stores/useChatStore";
 import { useApiStore } from "@/store/useApiStore";
 
 interface PromptConfig { persona: string; tone: string; rules: string; }
@@ -10,18 +13,20 @@ interface ChatWithBackendOptions {
   model?: string;
   temperature?: number;
   prompt_config?: PromptConfig;
-  thread_id?: string;
+  thread_id: string;
+  reference_subject_ids?: number[];
+  userId: number;
+  signal: AbortSignal;
   onMessageChunk?: (chunk: string) => void;
-  onToolStart?: (name: string, inputs: unknown, callId: string) => void;
-  onToolEnd?: (name: string, output: unknown, callId: string) => void;
+  onProgress?: (label: string) => void;
   onError?: (error: string) => void;
-  onComplete?: (threadId?: string) => void;
+  onComplete?: (turnId: string, subjects: ReplySubject[]) => void;
 }
 
 const DEFAULT_ENDPOINTS: Record<string, string> = {
   openai: 'https://api.openai.com/v1',
   google: 'https://generativelanguage.googleapis.com/v1beta/openai',
-  deepseek: 'https://api.deepseek.com/v1',
+  deepseek: 'https://api.deepseek.com',
   moonshot: 'https://api.moonshot.cn/v1',
   qwen: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
   zhipu: 'https://open.bigmodel.cn/api/paas/v4',
@@ -51,7 +56,7 @@ function parseSSE(text: string): StreamEvent[] {
 
 export async function chatWithBackend({
   messages, provider, model = "gpt-3.5-turbo", temperature = 0.7,
-  prompt_config, thread_id, onMessageChunk, onToolStart, onToolEnd, onError, onComplete,
+  prompt_config, thread_id, reference_subject_ids, userId, signal, onMessageChunk, onProgress, onError, onComplete,
 }: ChatWithBackendOptions) {
   const providers = useApiStore.getState().config as Record<string, { apiKey?: string; endpoint?: string }>;
   const config = providers[provider] as { apiKey?: string; endpoint?: string; proxyUrl?: string } | undefined;
@@ -59,14 +64,17 @@ export async function chatWithBackend({
 
   const response = await fetch("/api/v1/chat", {
     method: "POST",
+    signal,
     headers: {
       "Content-Type": "application/json",
+      "X-Chat-User-Id": String(userId),
       "X-Api-Key": config?.apiKey || '',
       "X-Provider-Endpoint": endpoint,
     },
-    body: JSON.stringify({ messages, provider, model, temperature, prompt_config, thread_id }),
+    body: JSON.stringify({ messages, provider, model, temperature, prompt_config, thread_id, reference_subject_ids }),
   });
   if (!response.ok) {
+    if (response.status === 401 || response.status === 409) window.dispatchEvent(new Event(AUTH_CHANGED_EVENT));
     const error = await response.json().catch(() => null) as { detail?: string } | null;
     throw new Error(error?.detail || `聊天请求失败: ${response.status}`);
   }
@@ -76,7 +84,8 @@ export async function chatWithBackend({
   const decoder = new TextDecoder();
   let buffer = "";
   let streamError = '';
-  let completedThreadId: string | undefined;
+  let completedTurnId: string | undefined;
+  let subjects: ReplySubject[] = [];
   while (true) {
     const { done, value } = await reader.read();
     if (done) break;
@@ -86,12 +95,13 @@ export async function chatWithBackend({
       const eventText = buffer.slice(0, boundary + 2);
       buffer = buffer.slice(boundary + 2);
       for (const event of parseSSE(eventText)) {
-        const name = typeof event.data.name === "string" ? event.data.name : "";
-        const callId = typeof event.data.id === "string" ? event.data.id : `${name}-${Date.now()}`;
         if (event.type === "message_chunk" && typeof event.data.content === "string") onMessageChunk?.(event.data.content);
-        if (event.type === "tool_start" && name) onToolStart?.(name, event.data.inputs, callId);
-        if (event.type === "tool_end" && name) onToolEnd?.(name, event.data.output, callId);
-        if (event.type === "done" && typeof event.data.thread_id === "string") completedThreadId = event.data.thread_id;
+        if (event.type === "tool_start" && typeof event.data.label === "string") onProgress?.(event.data.label);
+        if (event.type === "tool_end") onProgress?.("正在整理回答");
+        if (event.type === "done" && typeof event.data.turn_id === "string") {
+          completedTurnId = event.data.turn_id;
+          if (Array.isArray(event.data.subjects)) subjects = event.data.subjects;
+        }
         if (event.type === "error" && typeof event.data.detail === "string") {
           streamError = event.data.detail;
           onError?.(streamError);
@@ -101,13 +111,33 @@ export async function chatWithBackend({
     }
   }
   if (streamError) throw new Error(streamError);
-  if (!completedThreadId) throw new Error("回答传输意外中断，请重试");
-  onComplete?.(completedThreadId);
+  if (!completedTurnId) throw new Error("回答传输意外中断，请重试");
+  onComplete?.(completedTurnId, subjects);
 }
 
-export async function fetchChatHistory(threadId: string): Promise<Array<{ role: "user" | "assistant" | "system"; content: string }>> {
-  const response = await fetch(`/api/v1/chat/history?thread_id=${encodeURIComponent(threadId)}`);
-  if (!response.ok) return [];
-  const data = await response.json() as { messages?: Array<{ role: "user" | "assistant" | "system"; content: string }> };
-  return data.messages || [];
+function chatRequest<T>(path: string, userId: number, options: RequestInit = {}) {
+  return request<T>(`/chat${path}`, {
+    ...options,
+    cache: 'no-store',
+    headers: { 'X-Chat-User-Id': String(userId) },
+  });
 }
+
+export const chatSessions = {
+  list: (userId: number, signal: AbortSignal) =>
+    chatRequest<{ threads: Session[] }>('/threads', userId, { signal }),
+  create: (userId: number, signal: AbortSignal) =>
+    chatRequest<Session>('/threads', userId, { method: 'POST', signal }),
+  history: (userId: number, threadId: string, signal: AbortSignal) =>
+    chatRequest<{ messages: Message[] }>(`/history?details=true&thread_id=${encodeURIComponent(threadId)}`, userId, { signal }),
+  rename: (userId: number, threadId: string, title: string, signal: AbortSignal) =>
+    chatRequest<Session>(`/threads/${encodeURIComponent(threadId)}`, userId, {
+      method: 'PATCH', signal, body: JSON.stringify({ title }),
+    }),
+  remove: (userId: number, threadId: string, signal: AbortSignal) =>
+    chatRequest<void>(`/threads/${encodeURIComponent(threadId)}`, userId, { method: 'DELETE', signal }),
+  removeTurn: (userId: number, threadId: string, turnId: string, signal: AbortSignal) =>
+    chatRequest<void>(`/threads/${encodeURIComponent(threadId)}/turns/${encodeURIComponent(turnId)}`, userId, {
+      method: 'DELETE', signal,
+    }),
+};

@@ -1,0 +1,10 @@
+# Use with the production Compose file and Windows local-secrets override.
+services:
+  mysql:
+    ports:
+      - "127.0.0.1:13306:3306"
+
+volumes:
+  mysql_data:
+    external: true
+    name: aninexus-production_mysql_data

@@ -1,11 +1,13 @@
 'use client';
 
-import { MessageSquare, Plus, Trash2 } from 'lucide-react';
+import { MessageSquare, Pencil, Plus, Trash2 } from 'lucide-react';
 import type { Session } from '@/stores/useChatStore';
 
 interface AssistantSidebarProps {
   sessions: Session[];
   activeSessionId: string | null;
+  disabled: boolean;
+  onRename: (session: Session) => void;
   onCreate: () => void;
   onDelete: (sessionId: string) => void;
   onSelect: (sessionId: string) => void;
@@ -21,6 +23,8 @@ const sessionDateFormatter = new Intl.DateTimeFormat('zh-CN', {
 export default function AssistantSidebar({
   sessions,
   activeSessionId,
+  disabled,
+  onRename,
   onCreate,
   onDelete,
   onSelect,
@@ -32,7 +36,7 @@ export default function AssistantSidebar({
           <strong>会话</strong>
           <span>{sessions.length} 个记录</span>
         </div>
-        <button type="button" onClick={onCreate} aria-label="新建会话" title="新建会话">
+        <button type="button" onClick={onCreate} disabled={disabled} aria-label="新建会话" title="新建会话">
           <Plus size={18} />
         </button>
       </div>
@@ -46,9 +50,9 @@ export default function AssistantSidebar({
             data-active={activeSessionId === session.id}
             aria-current={activeSessionId === session.id ? 'true' : undefined}
             key={session.id}
-            onClick={() => onSelect(session.id)}
+            onClick={() => !disabled && onSelect(session.id)}
             onKeyDown={(event) => {
-              if (event.key !== 'Enter' && event.key !== ' ') return;
+              if (disabled || event.target !== event.currentTarget || (event.key !== 'Enter' && event.key !== ' ')) return;
               event.preventDefault();
               onSelect(session.id);
             }}
@@ -57,7 +61,13 @@ export default function AssistantSidebar({
               <strong>{session.title}</strong>
               <time>{sessionDateFormatter.format(new Date(session.updatedAt))}</time>
             </span>
+            <button type="button" className="assistant-session__delete" disabled={disabled}
+              aria-label={`重命名会话：${session.title}`} title="重命名会话"
+              onClick={(event) => { event.stopPropagation(); onRename(session); }}>
+              <Pencil size={15} />
+            </button>
             <button
+              disabled={disabled}
               type="button"
               className="assistant-session__delete"
               aria-label={`删除会话：${session.title}`}

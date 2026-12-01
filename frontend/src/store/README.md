@@ -18,10 +18,10 @@
 
 | 文件 | Store 名 | 持久化 | 职责 |
 |------|----------|--------|------|
-| [useChatStore.ts](../stores/useChatStore.ts) | `useChatStore` | ✅ localStorage | 多会话聊天管理（sessions、chatMessages Map、ToolCall 状态） |
+| [useChatStore.ts](../stores/useChatStore.ts) | 会话与消息类型 | 服务端 | 会话、消息和工具调用类型 |
 
 ## 架构问题
 
-1. **Map 类型持久化**: `useChatStore` 的 `chatMessages` 为 `Map<string, Message[]>`，Zustand persist 序列化 Map 有兼容性问题，代码中多处加了防御性 `typeof ...get === 'function'` 检查
+1. **聊天状态**：助手页面在内存保留当前账号的会话数据，服务端负责持久化。
 2. **目录分裂**: `store/` vs `stores/` 两个目录无明确划分标准，建议合并
-3. **Store 间无关联**: `useApiStore` 和 `useChatStore` 独立运作，API Key 通过 `getState()` 在 fetcher 中读取，非响应式
+3. **模型配置**：API Key 通过 `getState()` 在 fetcher 中读取。

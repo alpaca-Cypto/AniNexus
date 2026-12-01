@@ -184,7 +184,7 @@ export default function CollectionPage() {
           <Button key="import" type="primary" onClick={() => void importFromBangumi()} loading={importing} disabled={tokenStatusLoading}>开始导入</Button>,
         ]}
         closable={!importing}
-        maskClosable={!importing}
+        mask={{ closable: !importing }}
         destroyOnHidden
       >
         <div className="collection-import-form">

@@ -5,7 +5,15 @@ from collections.abc import Iterator
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+
+class _RejectRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+urlopen = build_opener(_RejectRedirect()).open
 
 
 class ModelRequestError(RuntimeError):
@@ -65,7 +73,7 @@ def stream_chat_completion(
 DEFAULT_ENDPOINTS = {
     "openai": "https://api.openai.com/v1",
     "google": "https://generativelanguage.googleapis.com/v1beta/openai",
-    "deepseek": "https://api.deepseek.com/v1",
+    "deepseek": "https://api.deepseek.com",
     "moonshot": "https://api.moonshot.cn/v1",
     "qwen": "https://dashscope.aliyuncs.com/compatible-mode/v1",
     "zhipu": "https://open.bigmodel.cn/api/paas/v4",
@@ -79,14 +87,23 @@ DEFAULT_ENDPOINTS = {
 }
 
 
+def normalize_provider_endpoint(provider: str, endpoint: str) -> str:
+    endpoint = endpoint.strip().rstrip("/")
+    if provider == "deepseek" and endpoint == "https://api.deepseek.com/v1":
+        return DEFAULT_ENDPOINTS["deepseek"]
+    return endpoint
+
+
 def resolve_api_url(provider: str, custom_endpoint: str | None, resource: str) -> str:
     if provider in {"anthropic", "azure"}:
         raise ModelRequestError(f"当前版本暂不支持 {provider} 的专用协议")
-    endpoint = (custom_endpoint or DEFAULT_ENDPOINTS.get(provider, "")).strip().rstrip("/")
+    endpoint = normalize_provider_endpoint(
+        provider, custom_endpoint or DEFAULT_ENDPOINTS.get(provider, "")
+    )
     if not endpoint:
         raise ModelRequestError(f"没有配置 {provider} 的接口地址")
     parsed = urlparse(endpoint)
-    if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username:
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
         raise ModelRequestError("模型接口地址无效")
     if parsed.scheme == "http" and parsed.hostname not in {"localhost", "127.0.0.1", "::1"}:
         raise ModelRequestError("远程模型接口必须使用 HTTPS")
@@ -124,6 +141,7 @@ def request_chat_completion(
     temperature: float,
     max_tokens: int,
     thinking: bool | None = None,
+    json_output: bool = False,
 ) -> dict[str, Any]:
     body: dict[str, Any] = {
         "model": model,
@@ -136,6 +154,8 @@ def request_chat_completion(
         body["tool_choice"] = "auto"
     if thinking is not None:
         body["thinking"] = {"type": "enabled" if thinking else "disabled"}
+    if json_output:
+        body["response_format"] = {"type": "json_object"}
     payload = json.dumps(body, ensure_ascii=False).encode("utf-8")
     headers = {"Content-Type": "application/json", "Accept": "application/json"}
     if api_key:
@@ -145,13 +165,10 @@ def request_chat_completion(
         with urlopen(request, timeout=90) as response:  # noqa: S310 - validated URL
             result = json.loads(response.read().decode("utf-8"))
     except HTTPError as exc:
-        try:
-            detail = exc.read().decode("utf-8")[:500]
-        except OSError:
-            detail = ""
-        raise ModelRequestError(
-            f"模型服务返回 {exc.code}" + (f"：{detail}" if detail else "")
-        ) from exc
+        exc.close()
+        if exc.code in {401, 403}:
+            raise ModelRequestError("模型服务认证失败，请检查 API Key") from exc
+        raise ModelRequestError(f"模型服务返回 {exc.code}") from exc
     except (URLError, TimeoutError, json.JSONDecodeError) as exc:
         raise ModelRequestError("暂时无法连接模型服务") from exc
     if not isinstance(result, dict):

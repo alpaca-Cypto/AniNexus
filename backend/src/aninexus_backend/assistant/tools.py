@@ -6,11 +6,11 @@ from datetime import date
 from typing import Any
 
 from pydantic import ValidationError
-from sqlalchemy import case, func, or_, select
+from sqlalchemy import case, false, func, or_, select
 from sqlalchemy.orm import Session
 
-from aninexus_backend.api.serializers import serialize_collection, serialize_subject
-from aninexus_backend.api.subjects import _similar_subjects
+from aninexus_backend.api.serializers import serialize_subject
+from aninexus_backend.api.subjects import _escape_like, _similar_subjects, category_filters
 from aninexus_backend.assistant.schemas import (
     CollectionListInput,
     CollectionOverviewInput,
@@ -162,13 +162,13 @@ def _list_collections(
 def _search_subjects(
     payload: SubjectSearchInput, session: Session, _user_id: int
 ) -> dict[str, Any]:
-    pattern = f"%{payload.query.strip()}%"
-    filters = [
+    pattern = f"%{_escape_like(payload.query.strip())}%"
+    filters = [Subject.is_nsfw == false(),
         or_(
-            Subject.name.like(pattern),
-            Subject.name_cn.like(pattern),
-            Subject.title_english.like(pattern),
-            Subject.title_japanese.like(pattern),
+            Subject.name.like(pattern, escape="\\"),
+            Subject.name_cn.like(pattern, escape="\\"),
+            Subject.title_english.like(pattern, escape="\\"),
+            Subject.title_japanese.like(pattern, escape="\\"),
         )
     ]
     if payload.subject_type is not None:
@@ -191,7 +191,7 @@ def _get_subject_detail(
     payload: SubjectDetailInput, session: Session, user_id: int
 ) -> dict[str, Any]:
     subject = session.get(Subject, payload.subject_id)
-    if subject is None:
+    if subject is None or subject.is_nsfw:
         return {"found": False, "subject_id": payload.subject_id, "message": "作品不存在"}
     collection = session.scalar(
         select(Collection).where(
@@ -202,7 +202,12 @@ def _get_subject_detail(
     result: dict[str, Any] = {
         "found": True,
         "subject": serialize_subject(subject),
-        "collection": serialize_collection(collection) if collection else None,
+        "collection": {
+            "type": collection.collection_type,
+            "rate": collection.rate,
+            "ep_status": collection.ep_status,
+            "vol_status": collection.vol_status,
+        } if collection else None,
     }
     if payload.include_credits:
         metadata = subject.metadata_json or {}
@@ -220,36 +225,22 @@ def _find_similar_subjects(
     payload: SimilarSubjectsInput, session: Session, user_id: int
 ) -> dict[str, Any]:
     subject = session.get(Subject, payload.subject_id)
-    if subject is None:
+    if subject is None or subject.is_nsfw:
         return {"found": False, "subject_id": payload.subject_id, "items": []}
     dimensions = payload.dimensions or DEFAULT_SIMILARITY_DIMENSIONS
-    collected_ids: set[int] = set()
+    owned = select(Collection.subject_id).where(Collection.user_id == user_id)
+    candidate_filters = (Subject.is_nsfw == false(),)
     if payload.exclude_collected:
-        collected_ids = set(
-            session.scalars(select(Collection.subject_id).where(Collection.user_id == user_id))
-        )
-    fetch_limit = min(100, payload.limit + len(collected_ids))
+        candidate_filters += (Subject.id.not_in(owned),)
     matches = _similar_subjects(
-        session,
-        subject,
-        fetch_limit,
-        dimensions=set(dimensions),
+        session, subject, payload.limit, dimensions=set(dimensions),
+        candidate_filters=candidate_filters,
     )
-    items = []
-    for match in matches:
-        candidate_id = int(match["subject"]["id"])
-        if payload.exclude_collected and candidate_id in collected_ids:
-            continue
-        items.append(
-            {
-                "subject": match["subject"],
-                "relevance": match["relevance"],
-                "reasons": match["reasons"],
-                "already_collected": candidate_id in collected_ids,
-            }
-        )
-        if len(items) >= payload.limit:
-            break
+    collected_ids = set(session.scalars(owned.where(
+        Collection.subject_id.in_([match["subject"]["id"] for match in matches])
+    )))
+    items = [{**match, "already_collected": match["subject"]["id"] in collected_ids}
+             for match in matches]
     unavailable = [
         UNAVAILABLE_DIMENSIONS[item]
         for item in dimensions
@@ -323,28 +314,44 @@ def _recommend_from_library(
     payload: LibraryRecommendationInput, session: Session, user_id: int
 ) -> dict[str, Any]:
     dimensions = payload.dimensions or DEFAULT_SIMILARITY_DIMENSIONS
-    collected_ids = set(
-        session.scalars(select(Collection.subject_id).where(Collection.user_id == user_id))
+    collected_subjects = select(Collection.subject_id).where(Collection.user_id == user_id)
+    category = payload.category
+    subject_type = payload.subject_type
+    if category is None and subject_type is None:
+        subject_type = session.scalar(
+            select(Subject.subject_type).join(Collection, Collection.subject_id == Subject.id)
+            .where(Collection.user_id == user_id, Collection.collection_type.in_((1, 2, 3)))
+            .group_by(Subject.subject_type)
+            .order_by(func.count().desc(), Subject.subject_type).limit(1)
+        ) or 2
+    media_filters = (
+        category_filters(category) if category else [Subject.subject_type == subject_type]
     )
+    media_filters.append(Subject.is_nsfw == false())
     if payload.seed_subject_ids:
         seed_records = list(
             session.scalars(
                 select(Subject).where(
                     Subject.id.in_(payload.seed_subject_ids),
-                    Subject.subject_type == payload.subject_type,
+                    *media_filters,
                 )
             )
         )
         seed_weights = {subject.id: 2.0 for subject in seed_records}
     else:
+        seed_statuses = (
+            [1, 2, 3]
+            if payload.seed_collection_status is None
+            else [payload.seed_collection_status]
+        )
         seed_collections = list(
             session.scalars(
                 select(Collection)
                 .join(Collection.subject)
                 .where(
                     Collection.user_id == user_id,
-                    Subject.subject_type == payload.subject_type,
-                    Collection.collection_type.in_([1, 2, 3]),
+                    *media_filters,
+                    Collection.collection_type.in_(seed_statuses),
                 )
                 .order_by(
                     case((Collection.rate.is_(None), 1), else_=0),
@@ -360,6 +367,12 @@ def _recommend_from_library(
             for record in seed_collections
         }
 
+    candidate_filters = (
+        *media_filters, func.coalesce(Subject.score, 0) >= payload.min_subject_score,
+    )
+    if payload.exclude_collected:
+        candidate_filters += (Subject.id.not_in(collected_subjects),)
+
     candidate_scores: dict[int, float] = defaultdict(float)
     candidate_reasons: dict[int, list[str]] = defaultdict(list)
     candidates: dict[int, Subject] = {}
@@ -369,13 +382,12 @@ def _recommend_from_library(
             seed,
             30,
             dimensions=set(dimensions),
+            candidate_filters=candidate_filters,
         )
         for match in matches:
             candidate_id = int(match["subject"]["id"])
-            if payload.exclude_collected and candidate_id in collected_ids:
-                continue
             candidate = session.get(Subject, candidate_id)
-            if candidate is None or float(candidate.score or 0) < payload.min_subject_score:
+            if candidate is None:
                 continue
             candidates[candidate_id] = candidate
             candidate_scores[candidate_id] += float(match["relevance"]) * seed_weights[seed.id]
@@ -392,7 +404,22 @@ def _recommend_from_library(
             candidates[item].id,
         ),
     )[: payload.limit]
-    max_score = candidate_scores[ranked_ids[0]] if ranked_ids else 1.0
+    fallback = not ranked_ids
+    if fallback:
+        public_matches = session.scalars(
+            select(Subject).where(*candidate_filters)
+            .order_by(Subject.score.desc(), Subject.popularity.asc(), Subject.id)
+            .limit(payload.limit)
+        )
+        for candidate in public_matches:
+            ranked_ids.append(candidate.id)
+            candidates[candidate.id] = candidate
+            candidate_reasons[candidate.id] = ["按该媒介的公开评分排序，暂无足够的同类收藏匹配"]
+    collected_ids = set(session.scalars(
+        collected_subjects.where(Collection.subject_id.in_(ranked_ids))
+    ))
+    has_collection = bool(session.scalar(collected_subjects.limit(1)))
+    max_score = (candidate_scores[ranked_ids[0]] if ranked_ids else 0) or 1.0
     items = []
     for candidate_id in ranked_ids:
         candidate = candidates[candidate_id]
@@ -407,7 +434,8 @@ def _recommend_from_library(
         items.append(item)
     notes = [UNAVAILABLE_DIMENSIONS[item] for item in dimensions if item in UNAVAILABLE_DIMENSIONS]
     return {
-        "has_collection": bool(collected_ids),
+        "has_collection": has_collection,
+        "basis": "public_rating" if fallback else "collection_similarity",
         "seed_subjects": [_subject_card(subject) for subject in seed_records],
         "items": items,
         "data_notes": notes,
@@ -453,7 +481,10 @@ TOOL_SPECS: list[tuple[str, str, type[ToolInput], ToolHandler]] = [
     ),
     (
         "recommend_from_my_library",
-        "综合当前用户的高分收藏和偏好，推荐尚未收藏的作品并返回理由。",
+        "综合当前用户的收藏推荐作品，默认排除已收藏。"
+        "指定媒介必须传 category，支持动画、漫画、小说、游戏、音乐。"
+        "用户要求根据正在看的作品推荐时，传 seed_collection_status=3。"
+        "用户指定推荐数量时，将该数量传给 limit。",
         LibraryRecommendationInput,
         _recommend_from_library,
     ),
@@ -490,6 +521,6 @@ def execute_tool(
         return {
             "error": "invalid_arguments",
             "message": "工具参数无效",
-            "details": exc.errors(include_url=False),
+            "details": exc.errors(include_url=False, include_input=False, include_context=False),
         }
     return handler(payload, session, user_id)

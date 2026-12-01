@@ -28,3 +28,8 @@ export function getCoverImageUrl(source: string, retryAttempt = 0): string {
   if (retryAttempt > 0) params.set('retry', String(retryAttempt));
   return `/api/cover?${params.toString()}`;
 }
+
+
+export function isBangumiCoverLookup(source: string | null): source is string {
+  return Boolean(source && /^https:\/\/api\.bgm\.tv\/v0\/subjects\/[1-9]\d*\/image\?type=common$/.test(source));
+}

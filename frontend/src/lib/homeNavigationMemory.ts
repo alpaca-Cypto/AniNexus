@@ -16,6 +16,7 @@ export interface HomeNavigationState {
   activeQuery: string;
   scrollTop: number;
   targetSubjectId: number;
+  complete?: boolean;
 }
 
 interface StoredHomeNavigationState extends HomeNavigationState {
@@ -106,6 +107,7 @@ export function consumeHomeNavigationState(): HomeNavigationState | null {
     activeQuery: storedState.activeQuery,
     scrollTop: storedState.scrollTop,
     targetSubjectId: storedState.targetSubjectId,
+    complete: storedState.complete,
   };
 }
 

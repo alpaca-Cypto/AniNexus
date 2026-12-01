@@ -1,4 +1,3 @@
-import { ActionIcon } from '@lobehub/ui';
 import { Popover, Input, Button, Tag } from 'antd';
 import { Search, Star, CheckCircle2 } from 'lucide-react';
 import React, { useState } from 'react';
@@ -85,7 +84,15 @@ export default function SearchTrigger({ onSelect }: SearchTriggerProps) {
 
   return (
     <Popover content={content} trigger="click" open={open} onOpenChange={setOpen} placement="topLeft" styles={{ container: { padding: 4 } }}>
-      <ActionIcon icon={Search} title="搜索并插入作品" size={{ blockSize: 32 }} active={open} />
+      <button
+        type="button"
+        className="assistant-search-trigger"
+        aria-label="搜索并插入作品"
+        aria-expanded={open}
+        title="搜索并插入作品"
+      >
+        <Search size={17} aria-hidden="true" />
+      </button>
     </Popover>
   );
 }

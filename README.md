@@ -38,6 +38,10 @@ PowerShell options for the production preview:
 
 For the original local development setup with hot reload and the old MySQL
 container, run `scripts/start.ps1` explicitly. It still reads `backend/.env`.
+For local source development against the Bangumi Archive database, use the
+[Archive development notes](md_doc/改进/AI_ASSISTANT_LOCAL_DEV_INCIDENT.md#本机开发方式).
+The production launchers use Docker images and can occupy the same port
+(`localhost:3000`) as the local Next.js process.
 
 The `search_manga` MySQL database is optional. Its anime and manga catalog can
 be imported through the documented SQLAlchemy command, while a fresh AniNexus

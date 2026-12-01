@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, FormEvent } from "react";
 import { Bot, CalendarDays, ChevronDown, ChevronLeft, ChevronRight, Clock3, Heart, Library, LoaderCircle, Search, SlidersHorizontal, Sparkles, Star, X } from "lucide-react";
 import { toast } from "@lobehub/ui";
@@ -16,7 +16,7 @@ import {
 } from "@/lib/homeNavigationMemory";
 import type { SearchResult } from "@/services/search";
 import { searchService } from "@/services/search";
-import { getSubjectCover } from "@/lib/coverImage";
+import { getCoverImageUrl, getSubjectCover, isBangumiCoverLookup } from "@/lib/coverImage";
 import { useOwnerStatus } from "@/components/auth/useOwnerStatus";
 import { COLLECTIONS_UPDATED_EVENT, collectionService } from "@/services/collections";
 import "./search-home.css";
@@ -67,11 +67,15 @@ export default function Home() {
   const [sort, setSort] = useState<SortKey>("score");
   const [results, setResults] = useState<SearchResult[] | null>(null);
   const [missingCoverIds, setMissingCoverIds] = useState<Set<number>>(() => new Set());
-  const [total, setTotal] = useState(0);
+  const [total, setTotal] = useState<number | null>(null);
+  const [hasMore, setHasMore] = useState(false);
+  const activeSubmit = useRef(false);
+  const firstCardFrame = useRef(0);
   const [page, setPage] = useState(1);
   const [activeQuery, setActiveQuery] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [searchAttempt, setSearchAttempt] = useState(0);
   const [selectedCollection, setSelectedCollection] = useState<SearchResult | null>(null);
   const [collectionLoadingId, setCollectionLoadingId] = useState<number | null>(null);
   const [collectionStatus, setCollectionStatus] = useState<{ userId: number; resultIds: string; savedIds: Set<number> } | null>(null);
@@ -79,12 +83,18 @@ export default function Home() {
   const skipRestoredFetchRef = useRef(false);
   const restoredScrollTopRef = useRef<number | null>(null);
 
-  const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  const totalPages = total === null ? page + Number(hasMore) : Math.max(1, Math.ceil(total / PAGE_SIZE));
   const userId = user?.id ?? null;
   const resultIds = results?.map(({ subject }) => subject.id).join(",") ?? "";
-  const pageMissingCoverCount = results?.filter(({ subject }) =>
-    missingCoverIds.has(subject.id) || !getSubjectCover(subject)
-  ).length ?? 0;
+  const orderedResults = (results ?? []).map((result) => {
+    const cover = getSubjectCover(result.subject);
+    return { result, cover, missingCover: missingCoverIds.has(result.subject.id) || !cover };
+  }).sort((left, right) => Number(left.missingCover) - Number(right.missingCover));
+  const pageMissingCoverCount = orderedResults.filter(({ missingCover }) => missingCover).length;
+
+  const markMissingCover = useCallback((subjectId: number) => {
+    setMissingCoverIds((current) => current.has(subjectId) ? current : new Set(current).add(subjectId));
+  }, []);
   const savedIds = collectionStatus?.userId === userId && collectionStatus.resultIds === resultIds
     ? collectionStatus.savedIds
     : null;
@@ -96,7 +106,7 @@ export default function Home() {
   useEffect(() => {
     const savedState = consumeHomeNavigationState();
     if (savedState) {
-      skipRestoredFetchRef.current = true;
+      skipRestoredFetchRef.current = savedState.complete !== false;
       restoredScrollTopRef.current = savedState.scrollTop;
       // Hydration from sessionStorage must happen after the client mounts.
       setTab(savedState.tab);
@@ -107,6 +117,7 @@ export default function Home() {
       setSort(savedState.sort);
       setResults(savedState.results);
       setTotal(savedState.total);
+      setHasMore(savedState.page * PAGE_SIZE < savedState.total);
       setPage(savedState.page);
       setActiveQuery(savedState.activeQuery);
     }
@@ -118,6 +129,7 @@ export default function Home() {
     setShowHistory(false);
     setPage(1);
     setActiveQuery(normalized);
+    setSearchAttempt((attempt) => attempt + 1);
     if (remember && normalized) {
       const next = [normalized, ...history.filter((item) => item !== normalized)].slice(0, 6);
       setHistory(next);
@@ -132,34 +144,78 @@ export default function Home() {
       return;
     }
 
-    let active = true;
+    const controller = new AbortController();
+    const { signal } = controller;
+    // Defer until the effect has survived Strict Mode's test mount.
     queueMicrotask(() => {
-      if (!active) return;
+      if (signal.aborted) return;
+      const submitted = activeSubmit.current;
+      activeSubmit.current = false;
       setLoading(true);
       setError("");
-    });
-    void searchService.searchSubjectsPage({
-      keyword: activeQuery,
-      category: tab,
-      limit: PAGE_SIZE,
-      offset: (page - 1) * PAGE_SIZE,
-      yearFrom: yearFrom ? Number(yearFrom) : undefined,
-      scoreFrom: scoreFrom ? Number(scoreFrom) : undefined,
-      sort,
-    }).then((response) => {
-      if (!active) return;
-      setResults(response.items);
-      setTotal(response.total);
-    }).catch(() => {
-      if (!active) return;
       setResults([]);
-      setTotal(0);
-      setError("暂时无法连接作品数据库，请确认后端服务已经启动。");
-    }).finally(() => {
-      if (active) setLoading(false);
+      setTotal(null);
+      setHasMore(false);
+      for (const phase of ["started", "response", "parsed", "first-card", "visible-cover", "complete"]) {
+        performance.clearMarks(`aninexus:search:${phase}`);
+      }
+      performance.mark("aninexus:search:started");
+      const params = {
+        keyword: activeQuery,
+        category: tab,
+        limit: PAGE_SIZE,
+        offset: (page - 1) * PAGE_SIZE,
+        yearFrom: yearFrom ? Number(yearFrom) : undefined,
+        scoreFrom: scoreFrom ? Number(scoreFrom) : undefined,
+        sort,
+      };
+      void searchService.getProgressivePage(params, signal, submitted).then(async ({ items, has_more }) => {
+        if (signal.aborted) return;
+        setResults(items);
+        setHasMore(has_more);
+        setLoading(false);
+        try {
+          const count = await searchService.getSearchCount(params, signal);
+          if (!signal.aborted) {
+            setTotal(count);
+            performance.mark("aninexus:search:complete");
+          }
+        } catch {
+          if (!signal.aborted) setError("已加载本页，结果总数暂不可用。");
+        }
+      }).catch(() => {
+        if (!signal.aborted) {
+          setLoading(false);
+          setError("搜索结果加载失败，请重试。");
+        }
+      });
     });
-    return () => { active = false; };
-  }, [activeQuery, navigationReady, page, scoreFrom, sort, tab, yearFrom]);
+    return () => controller.abort();
+  }, [activeQuery, navigationReady, page, scoreFrom, searchAttempt, sort, tab, yearFrom]);
+
+  useEffect(() => {
+    if (!results?.length) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    for (const { subject } of results) {
+      const cover = getSubjectCover(subject);
+      if (!isBangumiCoverLookup(cover)) continue;
+      void fetch(`${getCoverImageUrl(cover)}&check=1`, { method: "HEAD", signal })
+        .then((response) => {
+          if (!signal.aborted && response.status === 404) markMissingCover(subject.id);
+        })
+        .catch(() => {});
+    }
+    return () => controller.abort();
+  }, [results, markMissingCover]);
+
+  useEffect(() => {
+    if (!results?.length || !performance.getEntriesByName("aninexus:search:parsed").length) return;
+    firstCardFrame.current = requestAnimationFrame(() => {
+      firstCardFrame.current = requestAnimationFrame(() => performance.mark("aninexus:search:first-card"));
+    });
+    return () => cancelAnimationFrame(firstCardFrame.current);
+  }, [results]);
 
   useEffect(() => {
     if (!navigationReady || restoredScrollTopRef.current === null) return;
@@ -185,7 +241,7 @@ export default function Home() {
   }, []);
 
   useEffect(() => {
-    if (accountLoading || userId === null || !results?.length) return;
+    if (accountLoading || loading || userId === null || !results?.length) return;
     let active = true;
     const ids = results.map(({ subject }) => subject.id);
     const key = ids.join(",");
@@ -195,7 +251,7 @@ export default function Home() {
       if (active) toast.error({ title: "暂时无法读取收藏状态", description: "请稍后刷新页面重试。" });
     });
     return () => { active = false; };
-  }, [accountLoading, userId, results, collectionStatusVersion]);
+  }, [accountLoading, loading, userId, results, collectionStatusVersion]);
 
   const rememberListPosition = (targetSubjectId: number) => {
     if (!results) return;
@@ -207,11 +263,12 @@ export default function Home() {
       scoreFrom,
       sort,
       results,
-      total,
+      total: total ?? (page - 1) * PAGE_SIZE + results.length + Number(hasMore),
       page,
       activeQuery,
       scrollTop: scrollContainerRef.current?.scrollTop ?? 0,
       targetSubjectId,
+      complete: !loading && !error && total !== null,
     });
   };
 
@@ -231,7 +288,11 @@ export default function Home() {
     }
   };
 
-  const submitSearch = (event: FormEvent) => { event.preventDefault(); runSearch(); };
+  const submitSearch = (event: FormEvent) => {
+    event.preventDefault();
+    activeSubmit.current = Boolean(query.trim());
+    runSearch();
+  };
   const switchTab = (next: MediaTab) => { setTab(next); setPage(1); setResults(null); setError(""); };
   const changePage = (nextPage: number) => {
     const boundedPage = Math.min(totalPages, Math.max(1, nextPage));
@@ -271,7 +332,7 @@ export default function Home() {
                 </div>
               )}
             </div>
-            <button className="search-portal__submit" type="submit" aria-label="搜索" disabled={loading}>{loading ? <LoaderCircle className="search-portal__spinner" size={19} /> : <Search size={19} />}<span>搜索</span></button>
+            <button className="search-portal__submit" type="submit" aria-label="搜索" disabled={loading && query.trim() === activeQuery}>{loading ? <LoaderCircle className="search-portal__spinner" size={19} /> : <Search size={19} />}<span>搜索</span></button>
           </form>
 
           <button className={`search-portal__filter-toggle ${showFilters ? "active" : ""}`} type="button" onClick={() => setShowFilters((value) => !value)}><SlidersHorizontal size={15} /> 筛选条件 <ChevronDown className={showFilters ? "rotated" : ""} size={15} /></button>
@@ -285,14 +346,12 @@ export default function Home() {
         </section>
 
         <section className="search-portal__results" aria-live="polite" aria-busy={loading}>
-          {!navigationReady || loading ? <div className="search-portal__skeletons">{Array.from({ length: PAGE_SIZE }, (_, index) => <div className="search-portal__skeleton" key={index}><i /><span /><span /></div>)}</div>
+          {!navigationReady || (loading && !results?.length) ? <div className="search-portal__skeletons" aria-hidden="true">{Array.from({ length: PAGE_SIZE }, (_, index) => <div className="search-portal__skeleton" key={index}><i /><span /><span /></div>)}</div>
           : results && results.length > 0 ? <>
-            <div className="search-portal__result-heading"><div><h2>{mediaTabs.find((item) => item.id === tab)?.label}搜索结果</h2><p>第 {page} / {totalPages} 页，共 {total.toLocaleString("zh-CN")} 个条目</p></div></div>
-            <div className="search-portal__grid" key={`${tab}-${page}-${activeQuery}-${yearFrom}-${scoreFrom}-${sort}`}>{results.map((result, index) => {
+            <div className="search-portal__result-heading"><div><h2>{mediaTabs.find((item) => item.id === tab)?.label}搜索结果</h2><p>{error || (total === null ? `第 ${page} 页，已加载 ${results.length} 个条目` : `第 ${page} / ${totalPages} 页，共 ${total.toLocaleString("zh-CN")} 个条目`)}</p></div></div>
+            <div className="search-portal__grid" key={`${tab}-${page}-${activeQuery}-${yearFrom}-${scoreFrom}-${sort}`}>{orderedResults.flatMap(({ result, cover, missingCover }, index) => {
               const { subject } = result;
               const title = subject.name_cn || subject.name;
-              const cover = getSubjectCover(subject);
-              const missingCover = missingCoverIds.has(subject.id) || !cover;
               const score = Number(subject.rating?.score || subject.score || 0);
               const scoreSource = displaySource(result.score_source || result.primary_source || subject.source);
               const sourceId = subject.source_id || subject.id;
@@ -300,27 +359,36 @@ export default function Home() {
               const collectionLabel = userId !== null && savedIds === null
                 ? `查看 ${title} 的收藏状态`
                 : `${isSaved ? "已收藏，编辑" : "收藏"} ${title}`;
-              return <TiltedCardLink
+              const card = <TiltedCardLink
                 className="search-portal__card"
                 href={`/subjects/${subject.id}`}
                 key={`${subject.source}-${sourceId}`}
-                style={{ "--card-index": Math.min(index, 11), order: missingCover ? 2 : 0 } as CSSProperties}
+                style={{ "--card-index": index % 6 } as CSSProperties}
                 onClick={() => rememberListPosition(subject.id)}
-                cover={<CoverImage src={missingCover ? null : cover} alt={`${title} 封面`} fill sizes="(max-width: 760px) 31vw, 180px" retryCount={cover?.startsWith("https://api.bgm.tv/v0/subjects/") ? 0 : 2} onMissingCover={() => setMissingCoverIds((current) => new Set(current).add(subject.id))} fallback={<div className="search-portal__cover-empty">AN</div>} />}
+                cover={<CoverImage src={missingCover ? null : cover} alt={`${title} 封面`} fill sizes="(max-width: 760px) 31vw, 180px" onLoad={(event) => {
+                  const rect = event.currentTarget.getBoundingClientRect();
+                  if (rect.bottom > 0 && rect.top < window.innerHeight) {
+                    performance.mark("aninexus:search:visible-cover", { detail: subject.id });
+                  }
+                }} retryCount={isBangumiCoverLookup(cover) ? 0 : 2} onMissingCover={() => markMissingCover(subject.id)} fallback={<div className="search-portal__cover-empty">AN</div>} />}
                 badge={mediaTabs.find((item) => item.id === tab)?.label}
                 details={<><h3>{title}</h3>{subject.name !== title && <p>{subject.name}</p>}<div>{score > 0 ? <span title={`评分来源：${scoreSource}`}><Star size={14} fill="currentColor" /> {scoreSource} {score.toFixed(1)}</span> : <span>暂无评分</span>}<span className="search-portal__freshness">{result.is_stale && <em title={result.data_updated_at ? `数据更新时间：${result.data_updated_at}` : "数据等待后台刷新"}>待更新</em>}<time>{subject.date?.slice(0, 4) || "年份未知"}</time></span></div></>}
                 action={<button className={`search-portal__favorite${isSaved ? " is-saved" : ""}`} type="button" aria-label={collectionLabel} title={collectionLabel} disabled={collectionLoadingId === subject.id} onClick={() => void openCollection(subject.id)}>
                   {collectionLoadingId === subject.id ? <LoaderCircle className="search-portal__spinner" size={21} aria-hidden="true" /> : <Heart size={21} strokeWidth={2.5} fill={isSaved ? "currentColor" : "none"} aria-hidden="true" />}
                 </button>}
               />;
-            })}{pageMissingCoverCount > 0 && <h3 className="search-portal__no-cover-heading" style={{ order: 1, gridColumn: "1 / -1" }}>无封面作品 · 本页 {pageMissingCoverCount} 部</h3>}</div>
-            {totalPages > 1 && <nav className="search-portal__pagination" aria-label="搜索结果分页">
+              return pageMissingCoverCount > 0 && index === orderedResults.length - pageMissingCoverCount
+                ? [<h3 key="missing-covers" className="search-portal__no-cover-heading" style={{ gridColumn: "1 / -1" }}>无封面作品 · 本页 {pageMissingCoverCount} 部</h3>, card]
+                : [card];
+            })}</div>
+            {error && <button className="search-portal__retry" type="button" onClick={() => setSearchAttempt((attempt) => attempt + 1)}>重试</button>}
+            {!loading && (page > 1 || totalPages > 1) && <nav className="search-portal__pagination" aria-label="搜索结果分页">
               <button type="button" onClick={() => changePage(page - 1)} disabled={page === 1} aria-label="上一页"><ChevronLeft size={17} /><span>上一页</span></button>
-              <div>{pageNumbers.map((pageNumber) => <button type="button" key={pageNumber} className={pageNumber === page ? "active" : ""} aria-current={pageNumber === page ? "page" : undefined} onClick={() => changePage(pageNumber)}>{pageNumber}</button>)}</div>
+              <div>{total !== null && pageNumbers.map((pageNumber) => <button type="button" key={pageNumber} className={pageNumber === page ? "active" : ""} aria-current={pageNumber === page ? "page" : undefined} onClick={() => changePage(pageNumber)}>{pageNumber}</button>)}</div>
               <button type="button" onClick={() => changePage(page + 1)} disabled={page === totalPages} aria-label="下一页"><span>下一页</span><ChevronRight size={17} /></button>
             </nav>}
           </>
-          : results ? <div className="search-portal__state"><Search size={38} /><h2>{error ? "作品数据库暂不可用" : "没有找到匹配结果"}</h2><p>{error || "可以缩短关键词，或调整年份和评分条件。"}</p></div>
+          : results ? <div className="search-portal__state"><Search size={38} /><h2>{error ? "作品数据库暂不可用" : "没有找到匹配结果"}</h2><p>{error || "可以缩短关键词，或调整年份和评分条件。"}</p>{error && <button type="button" onClick={() => setSearchAttempt((attempt) => attempt + 1)}>重试</button>}</div>
           : <div className="search-portal__welcome"><p>输入关键词开始搜索，也可以先进入你的个人内容空间。</p><div>{quickLinks.map(({ href, icon: Icon, label }) => <Link href={href} key={href}><Icon size={19} /><span>{label}</span></Link>)}</div></div>}
         </section>
       </main>

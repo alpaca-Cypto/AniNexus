@@ -81,12 +81,7 @@ class SearchService {
   // 基础 API URL
   private baseUrl = '/api/v1';
 
-  /**
-   * 搜索条目
-   * @param params 搜索参数
-   * @returns 搜索结果
-   */
-  async searchSubjectsPage(params: SearchParams): Promise<SearchResponse> {
+  private buildSearchQuery(params: SearchParams): URLSearchParams {
     const {
       keyword,
       type,
@@ -98,17 +93,22 @@ class SearchService {
       sort = 'score',
     } = params;
 
+    const query = new URLSearchParams({
+      q: keyword,
+      limit: String(limit),
+      offset: String(offset),
+      sort,
+    });
+    if (type) query.set('type', String(type));
+    if (category) query.set('category', category);
+    if (yearFrom) query.set('year_from', String(yearFrom));
+    if (scoreFrom !== undefined) query.set('score_from', String(scoreFrom));
+    return query;
+  }
+
+  async searchSubjectsPage(params: SearchParams): Promise<SearchResponse> {
+    const query = this.buildSearchQuery(params);
     try {
-      const query = new URLSearchParams({
-        q: keyword,
-        limit: String(limit),
-        offset: String(offset),
-        sort,
-      });
-      if (type) query.set('type', String(type));
-      if (category) query.set('category', category);
-      if (yearFrom) query.set('year_from', String(yearFrom));
-      if (scoreFrom !== undefined) query.set('score_from', String(scoreFrom));
       const response = await fetch(
         `${this.baseUrl}/subjects?${query.toString()}`,
         {
@@ -129,6 +129,33 @@ class SearchService {
       console.error('Search error:', error);
       throw error;
     }
+  }
+
+  async getProgressivePage(params: SearchParams, signal: AbortSignal, submitted: boolean): Promise<{
+    items: SearchResult[];
+    has_more: boolean;
+  }> {
+    const query = this.buildSearchQuery(params);
+    query.set('part', 'page');
+    if (submitted) query.set('submitted', 'true');
+    const response = await fetch(`${this.baseUrl}/subjects?${query}`, { signal });
+    performance.mark('aninexus:search:response');
+    if (!response.ok) throw new Error('无法加载搜索结果，请重试。');
+    const data = await response.json();
+    signal.throwIfAborted();
+    performance.mark('aninexus:search:parsed');
+    return data;
+  }
+
+  async getSearchCount(params: SearchParams, signal: AbortSignal): Promise<number> {
+    const query = this.buildSearchQuery(params);
+    query.set('part', 'count');
+    query.delete('offset');
+    query.delete('limit');
+    const response = await fetch(`${this.baseUrl}/subjects?${query}`, { signal });
+    if (!response.ok) throw new Error('无法加载结果总数，请重试。');
+    const { total } = await response.json() as { total: number };
+    return total;
   }
 
   async searchSubjects(params: SearchParams): Promise<SearchResult[]> {

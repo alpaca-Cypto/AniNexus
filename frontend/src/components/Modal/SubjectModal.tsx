@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
-import { Modal, Button, Icon, toast } from '@lobehub/ui';
+import { Button, Icon, toast } from '@lobehub/ui';
+import { Modal } from 'antd';
 import { BellRing, BellOff, ExternalLink, CheckCircle2, XCircle, Globe, PlayCircle } from 'lucide-react';
 import SubjectForm from './form/SubjectForm';
 import { FormData } from './types';
